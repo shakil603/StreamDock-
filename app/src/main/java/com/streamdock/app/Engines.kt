@@ -425,53 +425,123 @@ object TrendingFetcher {
 
 /**
  * YouTube keyword search + trending via the public InnerTube endpoints
- * (the backend the YouTube web/app clients talk to). Used as a fallback
- * when yt-dlp search/trending fails. Responses are walked recursively so
- * small schema changes do not break parsing.
+ * (the backend the YouTube web/app clients talk to), trying several client
+ * profiles mirroring what yt-dlp sends (ANDROID / WEB / TVHTML5 with
+ * current clientVersions - stale versions are rejected with HTTP 400).
+ * Profiles are attempted in order until one returns results. This is the
+ * fallback when yt-dlp search/trending fails (e.g. bot-walled scrape).
  */
 object InnertubeSearch {
 
     private const val API_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
-    private const val CLIENT_VERSION = "2.20241220.00.00"
+
+    private data class Profile(
+        val label: String,
+        val clientName: String,
+        val clientVersion: String,
+        val clientNameHeader: String,
+        val userAgent: String,
+        val androidSdkVersion: Int = 0
+    )
+
+    private val profiles = listOf(
+        Profile(
+            label = "ANDROID",
+            clientName = "ANDROID",
+            clientVersion = "21.26.364",
+            clientNameHeader = "3",
+            userAgent = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+            androidSdkVersion = 30
+        ),
+        Profile(
+            label = "WEB",
+            clientName = "WEB",
+            clientVersion = "2.20260708.00.00",
+            clientNameHeader = "1",
+            userAgent = HttpClients.USER_AGENT
+        ),
+        Profile(
+            label = "TVHTML5",
+            clientName = "TVHTML5",
+            clientVersion = "7.20260707.07.00",
+            clientNameHeader = "7",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
+        )
+    )
+
+    @Volatile
+    private var visitorData: String? = null
 
     suspend fun search(query: String): List<VideoCard> = withContext(Dispatchers.IO) {
-        val root = baseRequest().put("query", query)
-        val cards = post("search", root)
-        if (cards.isEmpty()) throw IOException("No results from YouTube search.")
-        cards
+        requestWithFallbacks("search") { root -> root.put("query", query) }
     }
 
     suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
-        val root = baseRequest().put("browseId", "FEtrending")
-        val cards = post("browse", root)
-        if (cards.isEmpty()) throw IOException("YouTube trending feed returned no videos.")
-        cards
+        requestWithFallbacks("browse") { root -> root.put("browseId", "FEtrending") }
     }
 
-    private fun baseRequest(): JSONObject {
+    private fun requestWithFallbacks(
+        endpoint: String,
+        fill: (JSONObject) -> JSONObject
+    ): List<VideoCard> {
+        val failures = mutableListOf<String>()
+        for (profile in profiles) {
+            try {
+                val cards = post(profile, endpoint, fill)
+                if (cards.isNotEmpty()) return cards
+                failures += "${profile.label}: empty response"
+            } catch (t: Throwable) {
+                failures += "${profile.label}: ${t.message ?: t.javaClass.simpleName}"
+            }
+        }
+        throw IOException(
+            "YouTube $endpoint failed (${failures.joinToString("; ").take(260)}). " +
+                "Check your connection and try again."
+        )
+    }
+
+    private fun post(
+        profile: Profile,
+        endpoint: String,
+        fill: (JSONObject) -> JSONObject
+    ): List<VideoCard> {
         val clientObj = JSONObject()
-            .put("clientName", "WEB")
-            .put("clientVersion", CLIENT_VERSION)
+            .put("clientName", profile.clientName)
+            .put("clientVersion", profile.clientVersion)
             .put("hl", "en")
             .put("gl", "US")
-        return JSONObject().put("context", JSONObject().put("client", clientObj))
-    }
+        if (profile.androidSdkVersion > 0) {
+            clientObj.put("androidSdkVersion", profile.androidSdkVersion)
+            clientObj.put("osName", "Android")
+            clientObj.put("osVersion", "11")
+        }
+        if (profile.clientName == "WEB") {
+            ensureVisitorData()?.let { clientObj.put("visitorData", it) }
+        }
+        val root = JSONObject().put(
+            "context",
+            JSONObject().put("client", clientObj)
+        )
+        fill(root)
 
-    private fun post(endpoint: String, root: JSONObject): List<VideoCard> {
-        val request = okhttp3.Request.Builder()
+        val builder = okhttp3.Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/$endpoint?key=$API_KEY&prettyPrint=false")
             .header("Content-Type", "application/json")
-            .header("User-Agent", HttpClients.USER_AGENT)
-            .header("X-YouTube-Client-Name", "1")
-            .header("X-YouTube-Client-Version", CLIENT_VERSION)
+            .header("User-Agent", profile.userAgent)
+            .header("X-YouTube-Client-Name", profile.clientNameHeader)
+            .header("X-YouTube-Client-Version", profile.clientVersion)
             .post(root.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        if (profile.clientName != "ANDROID") {
+            builder.header("Origin", "https://www.youtube.com")
+            builder.header("Referer", "https://www.youtube.com/")
+        }
 
-        HttpClients.client.newCall(request).execute().use { resp ->
+        HttpClients.client.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string()
                 ?: throw IOException("Empty response from YouTube")
             if (!resp.isSuccessful) {
-                throw IOException("YouTube request failed (HTTP ${resp.code}). Please try again.")
+                val snippet = text.take(180).replace("\n", " ")
+                throw IOException("HTTP ${resp.code} $snippet")
             }
             val json = JSONObject(text)
             val found = LinkedHashMap<String, VideoCard>()
@@ -484,6 +554,28 @@ object InnertubeSearch {
             }
             return found.values.take(24).toList()
         }
+    }
+
+    /** Best-effort visitorData bootstrap; the WEB profile works better with it. */
+    private fun ensureVisitorData(): String? {
+        visitorData?.let { return it }
+        try {
+            val request = okhttp3.Request.Builder()
+                .url("https://www.youtube.com/")
+                .header("User-Agent", HttpClients.USER_AGENT)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            HttpClients.client.newCall(request).execute().use { resp ->
+                val body = resp.body?.string() ?: return null
+                val match = Regex("\"visitorData\":\"([^\"]+)\"").find(body)
+                if (match != null) {
+                    visitorData = match.groupValues[1]
+                }
+            }
+        } catch (t: Throwable) {
+            // Optional: proceed without visitorData.
+        }
+        return visitorData
     }
 
     private fun walk(node: Any, onRenderer: (JSONObject) -> Unit) {
@@ -512,6 +604,7 @@ object InnertubeSearch {
         val title = extractRunText(r.optJSONObject("title"))?.takeIf { it.isNotBlank() }
             ?: return null
         val channel = extractRunText(r.optJSONObject("shortBylineText"))
+            ?: extractRunText(r.optJSONObject("longBylineText"))
             ?: extractRunText(r.optJSONObject("ownerText"))
             ?: "YouTube"
         val views = r.optJSONObject("viewCountText")?.optString("simpleText")?.takeIf { it.isNotBlank() }

@@ -1,6 +1,10 @@
 package com.streamdock.app
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,9 +28,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /*
- * All icons are hand-drawn with Compose Canvas so the app needs no icon
- * library and the shapes stay crisp at any density. Brand marks are simple
- * geometric recreations (play button, camera outline, music note, bird).
+ * UI icons are hand-drawn with Compose Canvas so the app needs no icon
+ * library and the shapes stay crisp at any density. Brand marks use the
+ * real platform glyphs (Simple Icons paths in res/drawable/logo_*.xml).
  */
 
 @Composable
@@ -240,19 +244,12 @@ fun CheckIcon(color: Color, modifier: Modifier = Modifier) {
 
 @Composable
 fun YouTubeMark(modifier: Modifier = Modifier, background: Color = SDColors.BrandRed, foreground: Color = Color.White) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val radius = CornerRadius(size.minDimension * 0.30f, size.minDimension * 0.30f)
-        drawRoundRect(background, cornerRadius = radius)
-        val tri = Path().apply {
-            moveTo(w * 0.38f, h * 0.30f)
-            lineTo(w * 0.68f, h * 0.50f)
-            lineTo(w * 0.38f, h * 0.70f)
-            close()
-        }
-        drawPath(tri, foreground)
-    }
+    Image(
+        painter = painterResource(R.drawable.logo_youtube),
+        contentDescription = "YouTube",
+        colorFilter = ColorFilter.tint(background),
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -261,123 +258,73 @@ fun FacebookMark(modifier: Modifier = Modifier) {
         modifier = modifier.background(SDColors.FbBlue, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "f",
-            color = Color.White,
-            fontWeight = FontWeight.Black,
-            fontSize = 15.sp,
-            lineHeight = 15.sp,
-            modifier = Modifier.offset(y = (-1).dp)
+        Image(
+            painter = painterResource(R.drawable.logo_facebook),
+            contentDescription = "Facebook",
+            colorFilter = ColorFilter.tint(Color.White),
+            modifier = Modifier.fillMaxSize(0.62f)
         )
     }
 }
 
 @Composable
 fun InstagramMark(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val u = size.minDimension
-        val gradient = Brush.linearGradient(
-            colors = listOf(Color(0xFF833AB4), Color(0xFFFD1D1D), Color(0xFFFCB045)),
-            start = Offset(0f, 0f),
-            end = Offset(w, h)
-        )
-        drawRoundRect(
-            brush = gradient,
-            cornerRadius = CornerRadius(u * 0.28f, u * 0.28f)
-        )
-        val stroke = Stroke(width = u * 0.09f)
-        drawRoundRect(
-            color = Color.White,
-            topLeft = Offset(w * 0.23f, h * 0.23f),
-            size = Size(w * 0.54f, h * 0.54f),
-            cornerRadius = CornerRadius(u * 0.16f, u * 0.16f),
-            style = stroke
-        )
-        drawCircle(
-            color = Color.White,
-            radius = u * 0.13f,
-            center = Offset(w * 0.5f, h * 0.5f),
-            style = stroke
-        )
-        drawCircle(
-            color = Color.White,
-            radius = u * 0.045f,
-            center = Offset(w * 0.72f, h * 0.28f)
+    Box(
+        modifier = modifier.background(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFFFEDA75),
+                    Color(0xFFFA7E1E),
+                    Color(0xFFD62976),
+                    Color(0xFF962FBF),
+                    Color(0xFF4F5BD5)
+                )
+            ),
+            shape = RoundedCornerShape(28)
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(R.drawable.logo_instagram),
+            contentDescription = "Instagram",
+            colorFilter = ColorFilter.tint(Color.White),
+            modifier = Modifier.fillMaxSize(0.66f)
         )
     }
 }
 
 @Composable
 fun TikTokMark(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val u = size.minDimension
-
-        fun note(color: Color, dx: Float, dy: Float) {
-            // Note heads (tilted ellipses)
-            withTransform({
-                translate(dx, dy)
-                rotate(-18f, Offset(w * 0.30f, h * 0.76f))
-            }) {
-                drawOval(color, topLeft = Offset(w * 0.12f, h * 0.66f), size = Size(w * 0.36f, h * 0.23f))
-            }
-            withTransform({
-                translate(dx, dy)
-                rotate(-18f, Offset(w * 0.74f, h * 0.70f))
-            }) {
-                drawOval(color, topLeft = Offset(w * 0.56f, h * 0.60f), size = Size(w * 0.36f, h * 0.23f))
-            }
-            // Stems
-            drawLine(color, Offset(w * 0.44f + dx, h * 0.20f + dy), Offset(w * 0.44f + dx, h * 0.74f + dy), strokeWidth = u * 0.09f, cap = StrokeCap.Round)
-            drawLine(color, Offset(w * 0.86f + dx, h * 0.11f + dy), Offset(w * 0.86f + dx, h * 0.68f + dy), strokeWidth = u * 0.09f, cap = StrokeCap.Round)
-            // Beam
-            val beam = Path().apply {
-                moveTo(w * 0.40f + dx, h * 0.20f + dy)
-                lineTo(w * 0.90f + dx, h * 0.10f + dy)
-                lineTo(w * 0.90f + dx, h * 0.31f + dy)
-                lineTo(w * 0.40f + dx, h * 0.41f + dy)
-                close()
-            }
-            drawPath(beam, color)
-        }
-
-        note(SDColors.TikTokCyan, -u * 0.035f, 0f)
-        note(SDColors.TikTokPink, u * 0.035f, u * 0.012f)
-        note(Color.Black, 0f, 0f)
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Image(
+            painter = painterResource(R.drawable.logo_tiktok),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(SDColors.TikTokCyan),
+            modifier = Modifier.fillMaxSize().offset(x = (-1).dp)
+        )
+        Image(
+            painter = painterResource(R.drawable.logo_tiktok),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(SDColors.TikTokPink),
+            modifier = Modifier.fillMaxSize().offset(x = 1.dp, y = 0.5.dp)
+        )
+        Image(
+            painter = painterResource(R.drawable.logo_tiktok),
+            contentDescription = "TikTok",
+            colorFilter = ColorFilter.tint(Color.Black),
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
 @Composable
-fun TwitterMark(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val bird = Path().apply {
-            moveTo(w * 0.90f, h * 0.32f)
-            cubicTo(w * 0.78f, h * 0.27f, w * 0.70f, h * 0.19f, w * 0.61f, h * 0.15f)
-            cubicTo(w * 0.49f, h * 0.29f, w * 0.31f, h * 0.25f, w * 0.17f, h * 0.19f)
-            lineTo(w * 0.08f, h * 0.47f)
-            cubicTo(w * 0.24f, h * 0.49f, w * 0.30f, h * 0.51f, w * 0.38f, h * 0.55f)
-            cubicTo(w * 0.32f, h * 0.71f, w * 0.44f, h * 0.85f, w * 0.62f, h * 0.87f)
-            cubicTo(w * 0.84f, h * 0.87f, w * 0.97f, h * 0.67f, w * 0.93f, h * 0.47f)
-            cubicTo(w * 0.95f, h * 0.41f, w * 0.93f, h * 0.36f, w * 0.90f, h * 0.32f)
-            close()
-        }
-        drawPath(bird, SDColors.TwitterBlue)
-        // Beak
-        val beak = Path().apply {
-            moveTo(w * 0.88f, h * 0.33f)
-            lineTo(w * 1.0f, h * 0.42f)
-            lineTo(w * 0.89f, h * 0.48f)
-            close()
-        }
-        drawPath(beak, SDColors.TwitterBlue)
-        // Eye
-        drawCircle(Color.White, radius = size.minDimension * 0.045f, center = Offset(w * 0.72f, h * 0.35f))
-    }
+fun TwitterMark(modifier: Modifier = Modifier, tint: Color = Color.Black) {
+    Image(
+        painter = painterResource(R.drawable.logo_x),
+        contentDescription = "X (Twitter)",
+        colorFilter = ColorFilter.tint(tint),
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -393,7 +340,10 @@ fun PlatformMark(platform: Platform, selected: Boolean, modifier: Modifier = Mod
             Platform.FACEBOOK -> FacebookMark(modifier = Modifier.fillMaxSize())
             Platform.INSTAGRAM -> InstagramMark(modifier = Modifier.fillMaxSize())
             Platform.TIKTOK -> TikTokMark(modifier = Modifier.fillMaxSize())
-            Platform.TWITTER -> TwitterMark(modifier = Modifier.fillMaxSize())
+            Platform.TWITTER -> TwitterMark(
+                modifier = Modifier.fillMaxSize(),
+                tint = if (selected) Color.White else Color.Black
+            )
         }
     }
 }
