@@ -53,6 +53,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      # Chaquopy 15.0.1 drives the host pip with flags from its era; current
+      # pip releases (26.x) reject some of them. Pin an era-appropriate pip.
+      - name: Pin host pip for Chaquopy
+        run: python -m pip install --upgrade "pip==24.0"
+
       # Chaquopy builds a Python venv with the runner's python3 and pip-installs
       # yt-dlp into it. Make sure venv/ensurepip exists on the runner.
       - name: Ensure host Python venv (Chaquopy build)
@@ -121,17 +126,21 @@ jobs:
       - name: Build release APK
         run: |
           set +e
-          ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee /tmp/build-output.log
+          ./gradlew :app:assembleRelease --stacktrace --info 2>&1 | tee /tmp/build-output.log
           BUILD_EXIT=${PIPESTATUS[0]}
           if [ "$BUILD_EXIT" -ne 0 ]; then
             echo "===== Build failed - surfacing error lines as annotations ====="
             echo "::error::DIAG python3: $(python3 --version 2>&1)"
             echo "::error::DIAG pip: $(python3 -m pip --version 2>&1 | head -1)"
             echo "::error::DIAG venv: $(python3 -c "import venv, ensurepip; print('venv+ensurepip OK')" 2>&1 | head -1)"
-            grep -E -i "^e: |error|FAILURE:|What went wrong|Could not|Execution failed|Unresolved reference|Compilation error|Missing class|Caused by|R8:|warning|pip|Traceback|ModuleNotFound|No module|ensurepip|venv|chaquo|BuildPython|Retrying|non-zero" /tmp/build-output.log | head -25 | while IFS= read -r line; do
+            grep -E "ERROR:|error:|Could not|from versions|subprocess-exited|Failed to build|No matching distribution|No such option|command '.*python.*' finished" /tmp/build-output.log | head -20 | while IFS= read -r line; do
+              echo "::error::PIPERR: $line"
+            done || true
+            grep -E -i "^e: |FAILURE:|What went wrong|Execution failed|Unresolved reference|Compilation error|Missing class|Caused by|R8:|Traceback|ModuleNotFound|No module|BuildPython|non-zero" /tmp/build-output.log | head -20 | while IFS= read -r line; do
               echo "::error::$line"
             done || true
             FAIL_LINE=$(grep -n "FAILURE: Build failed" /tmp/build-output.log | head -1 | cut -d: -f1)
+            echo "::error::DIAG FAIL_LINE=$FAIL_LINE log_lines=$(wc -l < /tmp/build-output.log)"
             if [ -n "$FAIL_LINE" ]; then
               START=$((FAIL_LINE - 45))
               if [ "$START" -lt 1 ]; then START=1; fi
