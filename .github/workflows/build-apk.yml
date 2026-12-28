@@ -1,0 +1,99 @@
+name: Build Android APK
+
+# Builds a signed, installable release APK on every push and uploads it as a
+# downloadable artifact (StreamDock-APK). You can also run it manually from
+# the Actions tab ("Run workflow").
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The gradle-wrapper.jar is generated on the fly only if it is missing
+      # from the repo, so the workflow always works with a plain checkout.
+      - name: Generate Gradle wrapper (if missing)
+        run: |
+          if [ ! -f gradlew ]; then
+            echo "gradlew not found in repo - generating wrapper for Gradle 8.9"
+            curl -L -o /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+            unzip -q /tmp/gradle-8.9-bin.zip -d /tmp
+            /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+          chmod +x gradlew
+          ./gradlew --version
+
+      - name: Cache Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 35 platform + build-tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      # Release signing. If the STREAMDOCK_* secrets exist they are used
+      # (stable signing key across builds). Otherwise an ephemeral CI-only
+      # key is generated so the APK is still installable for testing.
+      - name: Prepare release signing
+        env:
+          STREAMDOCK_KEYSTORE_BASE64: ${{ secrets.STREAMDOCK_KEYSTORE_BASE64 }}
+          STREAMDOCK_STORE_PASSWORD: ${{ secrets.STREAMDOCK_STORE_PASSWORD }}
+          STREAMDOCK_KEY_ALIAS: ${{ secrets.STREAMDOCK_KEY_ALIAS }}
+          STREAMDOCK_KEY_PASSWORD: ${{ secrets.STREAMDOCK_KEY_PASSWORD }}
+        run: |
+          if [ -n "$STREAMDOCK_KEYSTORE_BASE64" ]; then
+            echo "Using signing keystore from repository secrets"
+            echo "$STREAMDOCK_KEYSTORE_BASE64" | base64 -d > streamdock.jks
+            {
+              echo "storeFile=streamdock.jks"
+              echo "storePassword=$STREAMDOCK_STORE_PASSWORD"
+              echo "keyAlias=$STREAMDOCK_KEY_ALIAS"
+              echo "keyPassword=$STREAMDOCK_KEY_PASSWORD"
+            } > keystore.properties
+          else
+            echo "No signing secrets found - generating ephemeral CI key (APK installs fine, but updates will need a fresh install)"
+            keytool -genkeypair -v \
+              -keystore streamdock.jks \
+              -alias streamdock \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass streamdock-ci-pass \
+              -keypass streamdock-ci-pass \
+              -dname "CN=StreamDock CI, OU=CI, O=StreamDock, C=BD"
+            {
+              echo "storeFile=streamdock.jks"
+              echo "storePassword=streamdock-ci-pass"
+              echo "keyAlias=streamdock"
+              echo "keyPassword=streamdock-ci-pass"
+            } > keystore.properties
+          fi
+
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Upload StreamDock APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamDock-APK
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
