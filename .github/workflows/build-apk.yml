@@ -126,7 +126,7 @@ jobs:
       - name: Build release APK
         run: |
           set +e
-          ./gradlew :app:assembleRelease --stacktrace --info 2>&1 | tee /tmp/build-output.log
+          ./gradlew :app:assembleRelease --stacktrace --info --no-parallel 2>&1 | tee /tmp/build-output.log
           BUILD_EXIT=${PIPESTATUS[0]}
           if [ "$BUILD_EXIT" -ne 0 ]; then
             echo "===== Build failed - surfacing error lines as annotations ====="
