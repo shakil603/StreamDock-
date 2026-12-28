@@ -5,8 +5,9 @@ A **SnapTube-style** video-downloader app UI. This repository currently holds th
 
 ## What's inside
 
-- `design/app/` — interactive **HTML / CSS / JS** prototype (SnapTube visual style).
-  Open `index.html` directly in a browser, or serve the folder:
+- `design/app/index.html` — standalone interactive **HTML prototype** with CSS and
+  JavaScript embedded directly in the file. Open it directly in a browser; no
+  additional CSS or JS files are required. You can also serve the folder:
 
   ```bash
   cd design/app
@@ -14,9 +15,12 @@ A **SnapTube-style** video-downloader app UI. This repository currently holds th
   # then open http://localhost:8080
   ```
 
-  Covered screens: Home / Discover, Trending, Search, Video & Download,
-  Download Manager, Library (My Files), Music Mode, Platforms, Subscriptions,
-  Favorites, Status Saver, Profile, Settings.
+- `design/app/style.css` and `design/app/app.js` — the source styles and interaction
+  code used to build the standalone HTML file.
+
+Covered screens: Home / Discover, Trending, Search, Video & Download,
+Download Manager, Library (My Files), Music Mode, Platforms, Subscriptions,
+Favorites, Status Saver, Profile, Settings.
 
 - `design/streamdock_design_sheet.png` — all **10 screen concepts in one sheet**.
 - `design/img01_home.png` … `design/img10_settings.png` — individual concept screens.
