@@ -45,6 +45,14 @@ jobs:
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Chaquopy 15.0.1 only supports host Python 3.8-3.12, but recent
+      # ubuntu runners ship Python 3.14 as python3, which breaks its build
+      # venv. Provide a Python 3.11 first on PATH for the Chaquopy build.
+      - name: Set up host Python 3.11 (Chaquopy build)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       # Chaquopy builds a Python venv with the runner's python3 and pip-installs
       # yt-dlp into it. Make sure venv/ensurepip exists on the runner.
       - name: Ensure host Python venv (Chaquopy build)
