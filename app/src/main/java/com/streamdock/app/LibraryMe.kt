@@ -326,7 +326,7 @@ fun MeScreen(
                 Column {
                     Text("Video engine", color = SDColors.Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "yt-dlp (Python, via Chaquopy) • open source",
+                        "NewPipeExtractor (YouTube) + yt-dlp (Python) • open source",
                         color = SDColors.GrayText,
                         fontSize = 12.5.sp
                     )
@@ -438,13 +438,15 @@ fun MeScreen(
         MeCard("About & open source") {
             AboutRow("Source code (GitHub)") { onOpenUrl("https://github.com/shakil603/StreamDock-") }
             DividerLine()
+            AboutRow("NewPipeExtractor (GPL-3.0)") { onOpenUrl("https://github.com/TeamNewPipe/NewPipeExtractor") }
+            DividerLine()
             AboutRow("yt-dlp (Python)") { onOpenUrl("https://github.com/yt-dlp/yt-dlp") }
             DividerLine()
             AboutRow("Cobalt (AGPL-3.0)") { onOpenUrl("https://github.com/imputnet/cobalt") }
             Spacer(Modifier.height(10.dp))
             Text(
-                "StreamDock is free and open source. Videos are resolved with yt-dlp " +
-                    "(Python, via Chaquopy); the optional Cobalt fallback is by the Cobalt contributors (AGPL-3.0). " +
+                "StreamDock is free and open source. YouTube uses NewPipeExtractor (GPL-3.0); " +
+                    "other platforms use yt-dlp (Python, via Chaquopy); the optional Cobalt fallback is by the Cobalt contributors (AGPL-3.0). " +
                     "Please download only content you own or that is free to share.",
                 color = SDColors.LightGray,
                 fontSize = 12.sp,

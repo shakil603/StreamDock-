@@ -15,6 +15,11 @@ import java.io.IOException
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.stream.StreamInfo
 
 /** Shared HTTP clients. */
 object HttpClients {
@@ -42,6 +47,30 @@ object HttpClients {
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+}
+
+/** NewPipeExtractor [Downloader] backed by OkHttp. */
+class OkHttpDownloader(private val client: OkHttpClient) : Downloader() {
+    override fun execute(request: Request): Response {
+        val builder = okhttp3.Request.Builder().url(request.url())
+        request.headers().forEach { (name, values) ->
+            values.forEach { value -> builder.header(name, value) }
+        }
+        when (request.httpMethod().uppercase(Locale.US)) {
+            "POST" -> builder.post((request.dataToSend() ?: ByteArray(0)).toRequestBody(null))
+            "HEAD" -> builder.head()
+            else -> builder.get()
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            return Response(
+                resp.code,
+                resp.message,
+                resp.headers.toMultimap(),
+                resp.body?.string() ?: "",
+                resp.request.url.toString()
+            )
+        }
     }
 }
 
@@ -102,7 +131,7 @@ object UrlUtils {
 }
 
 /**
- * Primary engine: **yt-dlp** (Python, via Chaquopy) — the same extractor
+ * Engine for non-YouTube links: **yt-dlp** (Python, via Chaquopy) — the same extractor
  * used by desktop yt-dlp, supporting 1000+ sites. The Python bridge lives
  * in `src/main/python/streamdock.py` and always returns JSON.
  *
@@ -402,6 +431,160 @@ object YtDlpEngine {
     )
 
     private fun mimeForExt(ext: String): String = EXT_BY_SUFFIX[ext] ?: "video/mp4"
+}
+
+/**
+ * YouTube engine: NewPipeExtractor (the open-source core of the NewPipe
+ * app). Resolves a YouTube watch URL into concrete stream URLs; separate
+ * video-only/audio-only pairs are merged on-device with MediaMuxer, like
+ * the yt-dlp path. Used for YouTube links only.
+ */
+object NewPipeYouTubeEngine {
+
+    @Volatile
+    private var initialized = false
+
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            try {
+                NewPipe.init(OkHttpDownloader(HttpClients.client))
+                initialized = true
+            } catch (t: Throwable) {
+                initialized = false
+            }
+        }
+    }
+
+    suspend fun resolve(context: Context, url: String): ResolvedMedia =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val info = try {
+                StreamInfo.getInfo(url)
+            } catch (t: Throwable) {
+                throw IOException(friendlyError(t), t)
+            }
+            buildResolved(info, url)
+        }
+
+    private fun buildResolved(info: StreamInfo, sourceUrl: String): ResolvedMedia {
+        val title = info.name.ifBlank { "Untitled video" }
+        val uploader = info.uploaderName.ifBlank { "YouTube" }
+        val thumb = info.thumbnails
+            .maxByOrNull { it.width * it.height }
+            ?.url
+            ?: ""
+        val durationText = Formatters.formatDuration(info.duration)
+        val viewsText = Formatters.formatCount(info.viewCount)
+
+        val progressiveOptions = info.videoStreams
+            .filter { !it.isVideoOnly && it.isUrl }
+            .filter { it.format.suffix in setOf("mp4", "webm", "3gp") }
+            .distinctBy { "${it.height}-${it.format.suffix}" }
+            .sortedByDescending { it.height }
+            .take(4)
+            .mapNotNull { v ->
+                val u = v.content?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+                DownloadOption(
+                    id = "np-prog-${v.itag}-${v.format.suffix}",
+                    label = if (v.height > 0) "${v.height}p • With sound" else v.resolution.ifBlank { "With sound" },
+                    formatLabel = v.format.suffix.uppercase(Locale.US),
+                    ext = v.format.suffix,
+                    mime = v.format.mimeType,
+                    kind = OptionKind.PROGRESSIVE,
+                    videoUrl = u
+                )
+            }
+
+        val bestM4a = info.audioStreams
+            .filter { it.isUrl && it.format.suffix == "m4a" }
+            .maxByOrNull { it.averageBitrate }
+        val mergedOptions = if (bestM4a != null) {
+            val audioUrl = bestM4a.content?.takeIf { it.startsWith("http") }
+            if (audioUrl != null) {
+                info.videoOnlyStreams
+                    .filter { it.isUrl && it.format.suffix == "mp4" }
+                    .distinctBy { it.height }
+                    .sortedByDescending { it.height }
+                    .take(6)
+                    .mapNotNull { v ->
+                        val u = v.content?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+                        DownloadOption(
+                            id = "np-merged-${v.itag}",
+                            label = "${v.height}p • Video + Audio",
+                            formatLabel = "MP4",
+                            ext = "mp4",
+                            mime = "video/mp4",
+                            kind = OptionKind.MERGED,
+                            videoUrl = u,
+                            audioUrl = audioUrl
+                        )
+                    }
+            } else {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+
+        val audioOptions = info.audioStreams
+            .filter { it.isUrl && it.format.suffix in setOf("m4a", "mp3", "opus", "webm", "ogg") }
+            .sortedByDescending { it.averageBitrate }
+            .distinctBy { "${it.format.suffix}|${it.averageBitrate}" }
+            .take(4)
+            .mapNotNull { a ->
+                val u = a.content?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+                DownloadOption(
+                    id = "np-audio-${a.itag}-${a.format.suffix}",
+                    label = if (a.averageBitrate > 0) "Audio • ${a.averageBitrate} kbps" else "Audio only",
+                    formatLabel = a.format.suffix.uppercase(Locale.US),
+                    ext = a.format.suffix,
+                    mime = a.format.mimeType,
+                    kind = OptionKind.AUDIO,
+                    videoUrl = u
+                )
+            }
+
+        val options = progressiveOptions + mergedOptions + audioOptions
+        if (options.isEmpty()) {
+            throw IOException(
+                "NewPipeExtractor found no downloadable streams for this video " +
+                    "(it may be age-restricted or unavailable)."
+            )
+        }
+
+        return ResolvedMedia(
+            title = title,
+            uploader = uploader,
+            thumbUrl = thumb,
+            durationText = durationText,
+            viewsText = viewsText,
+            platformLabel = "YouTube",
+            sourceUrl = sourceUrl,
+            options = options
+        )
+    }
+
+    private fun friendlyError(t: Throwable): String {
+        val raw = t.message ?: t.javaClass.simpleName
+        return when {
+            raw.contains("Sign in to confirm") || raw.contains("bot", ignoreCase = true) ->
+                "YouTube is blocking this request (bot check). Try again in a moment."
+
+            raw.contains("Private video", ignoreCase = true) ->
+                "This video is private."
+
+            raw.contains("Video unavailable", ignoreCase = true) ||
+                raw.contains("removed", ignoreCase = true) ->
+                "This video is unavailable (removed or region-locked)."
+
+            raw.contains("age", ignoreCase = true) ->
+                "This video is age-restricted and needs a signed-in session."
+
+            else -> raw.take(280).ifBlank { "NewPipeExtractor could not process this link." }
+        }
+    }
 }
 
 /**
@@ -926,15 +1109,21 @@ object CobaltClient {
 }
 
 /**
- * Routes a pasted link to the right engine: yt-dlp first (1000+ sites),
- * then the generic embedded-media/Cobalt fallback for anything yt-dlp
- * cannot handle.
+ * Routes a pasted link to the right engine:
+ * - YouTube links -> NewPipeExtractor (yt-dlp only as a safety net)
+ * - everything else -> yt-dlp (2025.12.8), then the generic/Cobalt fallback
  */
 object EngineResolver {
     suspend fun resolveLink(context: Context, rawUrl: String): ResolvedMedia {
         val url = UrlUtils.normalize(rawUrl)
         if (UrlUtils.isYouTubeUrl(url)) {
-            return YtDlpEngine.resolve(context, url)
+            try {
+                return NewPipeYouTubeEngine.resolve(context, url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return YtDlpEngine.resolve(context, url)
+            }
         }
         try {
             return YtDlpEngine.resolve(context, url)

@@ -61,7 +61,8 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 
 | কাজ | Engine |
 |---|---|
-| Link থেকে video/audio format বের করা (1000+ site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython-এ; build-এর সময় pip থেকে latest yt-dlp প্যাকেজ হয় |
+| YouTube link extraction | [**NewPipeExtractor**](https://github.com/TeamNewPipe/NewPipeExtractor) v0.26.1 — NewPipe অ্যাপের নিজস্ব open-source core (GPL-3.0); ব্যর্থ হলে yt-dlp safety-net |
+| অন্যান্য platform (1000+ site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) 2025.12.8 (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython-এ |
 | YouTube keyword search + trending | yt-dlp search (`ytsearch20:`) / trending extractor; ব্যর্থ হলে InnerTube (web client) fallback |
 | Facebook / Instagram / TikTok / Twitter(X) ইত্যাদি | yt-dlp-এর নিজস্ব extractor (একই Python engine); ব্যর্থ হলে পেজের ভেতরে থাকা media URL খোঁজা (`og:video`, JSON-LD `contentUrl`, TikTok-এর `playAddr`, Facebook-এর `hd_src_no_r_candidate`, সরাসরি `.mp4` লিংক ইত্যাদি) |
 | উপরের কোনোটা কাজ না করলে | [**Cobalt**](https://github.com/imputnet/cobalt) API fallback (AGPL-3.0) — **Me → Engine** থেকে নিজের instance URL ও API key বসানো যায় |
@@ -113,7 +114,7 @@ app/src/main/java/com/streamdock/app/
 ├── LibraryMe.kt         # Library ও Me (settings) স্ক্রিন
 ├── Icons.kt             # Canvas দিয়ে হাতে আঁকা আইকন ও brand mark
 ├── Theme.kt / Models.kt # ডিজাইনের রং ও shared models
-├── Engines.kt           # yt-dlp engine (Chaquopy/Python), Innertube search,
+├── Engines.kt           # NewPipeExtractor (YouTube), yt-dlp engine, Innertube search,
 │                        # generic extractor + Cobalt client
 ├── DownloadEngine.kt    # Foreground download service, MediaStore saver,
 │                        # audio+video muxer (merge)
@@ -125,6 +126,6 @@ app/src/main/java/com/streamdock/app/
 ## লাইসেন্স ও credits
 
 StreamDock free & open source।
-Video extraction: yt-dlp (Python, Unlicense) via Chaquopy (MIT) · Cobalt fallback:
+Video extraction: NewPipeExtractor (GPL-3.0, YouTube) · yt-dlp 2025.12.8 (Python, Unlicense) via Chaquopy (MIT) · Cobalt fallback:
 Cobalt contributors (AGPL-3.0) · অনুগ্রহ করে শুধু নিজের বা free-to-share
 কনটেন্ট ডাউনলোড করুন।

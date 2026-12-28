@@ -3,6 +3,7 @@ package com.streamdock.app
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import org.schabi.newpipe.extractor.NewPipe
 
 /**
  * Application entry point. Warms up the embedded Python/yt-dlp engine
@@ -14,6 +15,11 @@ class StreamDockApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            NewPipe.init(OkHttpDownloader(HttpClients.client))
+        } catch (t: Throwable) {
+            Log.w(TAG, "NewPipeExtractor init failed; YouTube will fall back to yt-dlp", t)
+        }
         try {
             YtDlpEngine.init(this)
         } catch (t: Throwable) {

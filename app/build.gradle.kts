@@ -94,7 +94,7 @@ configure<ChaquopyExtension> {
     defaultConfig {
         version = "3.11"
         pip {
-            install("yt-dlp")
+            install("yt-dlp==2025.12.8")
         }
     }
 }
@@ -114,6 +114,12 @@ dependencies {
 
     // HTTP client used by the extractors and the downloader.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Open-source YouTube extraction engine (the same core used by the
+    // NewPipe app). Used for YouTube links; yt-dlp covers other platforms.
+    implementation("com.github.teamnewpipe:newpipeextractor:v0.26.1")
+    // jsoup (pulled in by NewPipeExtractor) optionally uses RE2/J for regexes.
+    implementation("com.google.re2j:re2j:1.8")
 
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
