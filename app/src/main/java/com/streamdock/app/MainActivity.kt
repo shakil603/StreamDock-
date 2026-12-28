@@ -48,7 +48,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -107,59 +106,7 @@ class MainActivity : ComponentActivity() {
         sharedInput = extractSharedText(intent)
         setContent {
             StreamDockTheme {
-                val context = LocalContext.current
-                var fatal by remember { mutableStateOf<Throwable?>(null) }
-                val problem = fatal
-                if (problem == null) {
-                    // A composable call is an ordinary function call, so a
-                    // failure in the very first composition lands here instead
-                    // of taking the whole process down.
-                    try {
-                        StreamDockRoot(sharedText = sharedInput) { sharedInput = null }
-                    } catch (t: Throwable) {
-                        CrashGuard.record(context, t)
-                        fatal = t
-                    }
-                } else {
-                    CrashScreen(problem)
-                }
-            }
-        }
-    }
-
-    /** Minimal Compose fallback: no engines, no images, no network. */
-    @Composable
-    private fun CrashScreen(problem: Throwable) {
-        val context = LocalContext.current
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(AndroidColor.WHITE)
-                .statusBarsPadding()
-                .padding(24.dp)
-        ) {
-            Text(
-                "StreamDock শুরু হতে পারছে না",
-                color = Color(0xFF111111),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                problem.message ?: problem.javaClass.name,
-                color = Color(0xFF5F6368),
-                fontSize = 13.sp
-            )
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = {
-                val clipboard =
-                    context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(
-                    ClipData.newPlainText("StreamDock crash", CrashGuard.lastCrashText ?: "")
-                )
-                Toast.makeText(context, "কপি হয়েছে", Toast.LENGTH_SHORT).show()
-            }) {
-                Text("বিস্তারিত কপি করুন")
+                StreamDockRoot(sharedText = sharedInput) { sharedInput = null }
             }
         }
     }
