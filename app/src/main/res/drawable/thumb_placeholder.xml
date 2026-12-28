@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Neutral loading placeholder shown only while a real thumbnail loads
+     (or if it fails to load). No content is faked. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:startColor="#E9E9EE"
+        android:endColor="#C7C7D0"
+        android:angle="315" />
+</shape>

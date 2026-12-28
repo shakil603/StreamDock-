@@ -1,0 +1,127 @@
+package com.streamdock.app
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Last-resort crash handling for the app.
+ *
+ * A crash while the app is starting up is completely invisible to the user:
+ * the icon is tapped, the screen blinks white and the launcher comes back.
+ * There is no way to know *why* from the phone, so this object does three
+ * things:
+ *
+ *  1. every uncaught exception is written to `filesDir/last_crash.txt`
+ *     together with the app version and device details;
+ *  2. a "startup in progress" marker is kept while the UI is not up yet, so
+ *     the next launch knows the previous one died *during startup* and can
+ *     open in a safe mode that cannot crash again;
+ *  3. safe mode shows the report in plain Android views (no Compose, no
+ *     Chaquopy, no engines) so the details can be copied and shared.
+ *
+ * Nothing in here is allowed to throw: a crash logger that crashes the app
+ * is worse than no crash logger.
+ */
+object CrashGuard {
+
+    private const val TAG = "StreamDockCrash"
+    private const val FILE_CRASH = "last_crash.txt"
+    private const val FILE_STARTUP = "startup_in_progress"
+
+    /** True when the previous launch died before the first screen was ready. */
+    @Volatile
+    var startupCrashed: Boolean = false
+        private set
+
+    /** Report of the previous crash (may also be a non-startup crash). */
+    @Volatile
+    var lastCrashText: String? = null
+        private set
+
+    fun install(context: Context) {
+        val app = context.applicationContext
+        try {
+            val startupMarker = File(app.filesDir, FILE_STARTUP)
+            val crashFile = File(app.filesDir, FILE_CRASH)
+
+            // Marker left behind => the last run never reached the UI.
+            startupCrashed = startupMarker.exists()
+            lastCrashText = if (crashFile.exists()) {
+                runCatching { crashFile.readText() }.getOrNull()
+            } else {
+                null
+            }
+
+            if (startupCrashed) {
+                Log.w(TAG, "Previous launch crashed during startup:\n${lastCrashText.orEmpty()}")
+            }
+
+            // Start a fresh marker for this run; markReady() removes it.
+            runCatching { startupMarker.writeText(System.currentTimeMillis().toString()) }
+
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                try {
+                    record(app, error, thread)
+                } catch (ignored: Throwable) {
+                    Log.e(TAG, "Could not record crash", error)
+                }
+                previous?.uncaughtException(thread, error)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Crash guard installation failed", t)
+        }
+    }
+
+    /** Called once the first screen has actually been composed. */
+    fun markReady(context: Context) {
+        try {
+            File(context.applicationContext.filesDir, FILE_STARTUP).delete()
+        } catch (ignored: Throwable) {
+            // A stale marker only costs an extra safe-mode launch.
+        }
+    }
+
+    /** Clears the crash report so the next launch starts normally. */
+    fun reset(context: Context) {
+        val app = context.applicationContext
+        runCatching { File(app.filesDir, FILE_CRASH).delete() }
+        runCatching { File(app.filesDir, FILE_STARTUP).writeText(System.currentTimeMillis().toString()) }
+        startupCrashed = false
+        lastCrashText = null
+    }
+
+    fun record(context: Context, error: Throwable, thread: Thread? = null) {
+        try {
+            val stack = StringWriter().also { writer ->
+                PrintWriter(writer).use { printer ->
+                    printer.println(
+                        "Time: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}"
+                    )
+                    printer.println("Thread: ${thread?.name ?: Thread.currentThread().name}")
+                    printer.println(
+                        "App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    )
+                    printer.println(
+                        "Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), " +
+                            "${Build.MANUFACTURER} ${Build.MODEL}, ABI: ${Build.SUPPORTED_ABIS.joinToString()}"
+                    )
+                    printer.println()
+                    error.printStackTrace(printer)
+                }
+            }.toString()
+
+            File(context.applicationContext.filesDir, FILE_CRASH).writeText(stack)
+            lastCrashText = stack
+        } catch (ignored: Throwable) {
+            // Never let logging mask the original failure.
+        }
+    }
+}
