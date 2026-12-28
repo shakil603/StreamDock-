@@ -593,7 +593,11 @@ class DownloadService : Service() {
         .build()
 
     private fun startForegroundCompat(notification: android.app.Notification) {
-        if (Build.VERSION.SDK_INT >= 29) {
+        // FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING only exists from Android
+        // 14 (API 34). Passing it to older releases throws
+        // IllegalArgumentException ("not a subset of foregroundServiceType"),
+        // which kills the service - and the app - the moment a download starts.
+        if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,

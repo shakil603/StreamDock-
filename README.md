@@ -57,6 +57,11 @@ Android 8/9 ফোনে এতে কয়েক দশক সেকেন্�
 - Release build-এ R8 minification বন্ধ — পুরনো ROM-এ R8-জনিত
   `NoSuchMethodError` ধরনের ক্র্যাশ এড়াতে।
 
+- Android 8/9-এ ডাউনলোডের আগে `WRITE_EXTERNAL_STORAGE` runtime permission চাওয়া হয়
+  (আগে এটা না চাওয়ায় ওই ফোনগুলোতে save ব্যর্থ হতো)।
+- Android 10–13-এ foreground service টাইপ ব্যবহারে যে `IllegalArgumentException`
+  হতো সেটাও ঠিক করা হয়েছে (type এখন শুধু Android 14+ এ পাঠানো হয়)।
+
 > অ্যাপ যদি এখনো না খোলে: সেটা আবার চালু করুন — safe mode স্ক্রিনে যে লেখা
 > আসবে, সেটা কপি করে পাঠালে ঠিক কোন জায়গায় সমস্যা তা ধরা যাবে।
 

@@ -291,6 +291,44 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     val notificationLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    // Android 8/9 save through the legacy public storage path, which needs a
+    // runtime WRITE_EXTERNAL_STORAGE grant. Without it every download failed
+    // with "Permission denied" on exactly those phones.
+    var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val storageLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val action = pendingStorageAction
+            pendingStorageAction = null
+            if (granted) {
+                action?.invoke()
+            } else {
+                Toast.makeText(
+                    context,
+                    "Storage permission needed to save the file",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+    fun ensureStoragePermission(then: () -> Unit) {
+        val needsLegacyStorage = Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needsLegacyStorage) {
+            pendingStorageAction = then
+            try {
+                storageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } catch (t: Throwable) {
+                pendingStorageAction = null
+                then()
+            }
+        } else {
+            then()
+        }
+    }
+
     fun showMessage(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
@@ -433,27 +471,29 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     fun startDownload(media: ResolvedMedia, option: DownloadOption) {
         ensureNotificationPermission()
         DownloadRepository.dismissFinished()
-        try {
-            DownloadRepository.enqueue(
-                context,
-                DownloadRequestData(
-                    title = media.title,
-                    videoUrl = option.videoUrl,
-                    audioUrl = option.audioUrl,
-                    kind = option.kind,
-                    ext = option.ext,
-                    mime = option.mime,
-                    thumbUrl = media.thumbUrl,
-                    platformLabel = media.platformLabel
+        ensureStoragePermission {
+            try {
+                DownloadRepository.enqueue(
+                    context,
+                    DownloadRequestData(
+                        title = media.title,
+                        videoUrl = option.videoUrl,
+                        audioUrl = option.audioUrl,
+                        kind = option.kind,
+                        ext = option.ext,
+                        mime = option.mime,
+                        thumbUrl = media.thumbUrl,
+                        platformLabel = media.platformLabel
+                    )
                 )
-            )
-            sheet = ResolveSheetState.Hidden
-            showMessage("Download started")
-        } catch (t: Throwable) {
-            sheet = ResolveSheetState.Error(
-                title = "Couldn't start download",
-                message = t.message ?: "Something went wrong starting the download."
-            )
+                sheet = ResolveSheetState.Hidden
+                showMessage("Download started")
+            } catch (t: Throwable) {
+                sheet = ResolveSheetState.Error(
+                    title = "Couldn't start download",
+                    message = t.message ?: "Something went wrong starting the download."
+                )
+            }
         }
     }
 
