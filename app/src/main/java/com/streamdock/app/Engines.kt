@@ -20,6 +20,10 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import java.net.URLEncoder
+import org.schabi.newpipe.extractor.InfoItem
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 /** Shared HTTP clients. */
 object HttpClients {
@@ -44,6 +48,18 @@ object HttpClients {
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /** Short timeouts for probing multiple public API instances. */
+    val apiClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -468,6 +484,69 @@ object NewPipeYouTubeEngine {
             buildResolved(info, url)
         }
 
+    /** Keyword search via NewPipeExtractor's YouTube search extractor. */
+    suspend fun search(context: Context, query: String): List<VideoCard> =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val extractor = ServiceList.YouTube.getSearchExtractor(query)
+            extractor.fetchPage()
+            toCards(extractor.initialPage?.items?.filterIsInstance<InfoItem>() ?: emptyList())
+        }
+
+    /**
+     * Trending via NewPipeExtractor kiosks. The main "Trending" kiosk was
+     * deprecated by YouTube in 2025, so category trending kiosks (Music,
+     * Gaming, ...) are tried as well.
+     */
+    suspend fun trending(context: Context): List<VideoCard> =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val candidates = mutableListOf("Trending")
+            try {
+                ServiceList.YouTube.kioskList.availableKiosks
+                    .filter { it.contains("Trending", ignoreCase = true) }
+                    .forEach { if (it !in candidates) candidates += it }
+            } catch (t: Throwable) {
+                // Keep only the literal "Trending" candidate.
+            }
+            var lastError: Throwable? = null
+            for (id in candidates) {
+                try {
+                    val extractor = ServiceList.YouTube.kioskList.getExtractorById(id, null)
+                    extractor.fetchPage()
+                    val cards = toCards(
+                        extractor.initialPage?.items?.filterIsInstance<InfoItem>() ?: emptyList()
+                    )
+                    if (cards.isNotEmpty()) return@withContext cards
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+            }
+            throw IOException("NewPipe trending kiosks returned nothing", lastError)
+        }
+
+    private fun toCards(items: List<InfoItem>): List<VideoCard> =
+        items.mapNotNull { item ->
+            val s = item as? StreamInfoItem ?: return@mapNotNull null
+            val url = s.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val title = s.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val thumb = s.thumbnails?.maxByOrNull { it.width * it.height }?.url ?: ""
+            val views = Formatters.formatCount(s.viewCount)
+            val published = s.textualUploadDate?.takeIf { it.isNotBlank() }
+            val viewsLine = listOfNotNull(views.takeIf { it.isNotBlank() }, published)
+                .joinToString(" • ")
+                .ifBlank { "YouTube" }
+            VideoCard(
+                title = title,
+                channel = s.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube",
+                viewsLine = viewsLine,
+                duration = Formatters.formatDuration(s.duration),
+                thumbUrl = thumb,
+                url = url,
+                viewCount = if (s.viewCount > 0) s.viewCount else 0L
+            )
+        }.take(24)
+
     private fun buildResolved(info: StreamInfo, sourceUrl: String): ResolvedMedia {
         val title = info.name.ifBlank { "Untitled video" }
         val uploader = info.uploaderName.ifBlank { "YouTube" }
@@ -596,21 +675,38 @@ object NewPipeYouTubeEngine {
 }
 
 /**
- * Real YouTube trending feed. Primary source is yt-dlp's trending page
- * extractor; if that fails, fall back to the InnerTube `browse` endpoint
- * (browseId FEtrending) — the same feed the YouTube apps show.
+ * Real YouTube trending feed. Engines are tried in order until one returns
+ * videos: NewPipeExtractor trending kiosks, yt-dlp, InnerTube
+ * (resolve_url trending flow / FEhome feed), Piped instances, then
+ * Invidious instances. All of them are open-source engines.
  */
 object TrendingFetcher {
     suspend fun fetchTrending(context: Context): List<VideoCard> {
-        try {
-            val cards = YtDlpEngine.trending(context)
-            if (cards.isNotEmpty()) return cards
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            // Fall through to Innertube.
+        val failures = mutableListOf<String>()
+
+        suspend fun attempt(label: String, block: suspend () -> List<VideoCard>): List<VideoCard>? {
+            try {
+                val cards = block()
+                if (cards.isNotEmpty()) return cards
+                failures += "$label: empty"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures += "$label: ${t.message ?: t.javaClass.simpleName}"
+            }
+            return null
         }
-        return InnertubeSearch.trending()
+
+        attempt("NewPipe") { NewPipeYouTubeEngine.trending(context) }?.let { return it }
+        attempt("yt-dlp") { YtDlpEngine.trending(context) }?.let { return it }
+        attempt("InnerTube") { InnertubeSearch.trending() }?.let { return it }
+        attempt("Piped") { PipedClient.trending() }?.let { return it }
+        attempt("Invidious") { InvidiousClient.trending() }?.let { return it }
+
+        throw IOException(
+            "All trending sources failed (${failures.joinToString("; ").take(300)}). " +
+                "Check your connection and tap Retry."
+        )
     }
 }
 
@@ -618,9 +714,12 @@ object TrendingFetcher {
  * YouTube keyword search + trending via the public InnerTube endpoints
  * (the backend the YouTube web/app clients talk to), trying several client
  * profiles mirroring what yt-dlp sends (ANDROID / WEB / TVHTML5 with
- * current clientVersions - stale versions are rejected with HTTP 400).
- * Profiles are attempted in order until one returns results. This is the
- * fallback when yt-dlp search/trending fails (e.g. bot-walled scrape).
+ * current clientVersions). Like yt-dlp, every request carries the
+ * X-Goog-Visitor-Id header and context visitorData (bootstrapped from the
+ * YouTube homepage) - without it the server rejects requests with
+ * HTTP 400 "Request contains an invalid argument". Trending uses
+ * yt-dlp's navigation/resolve_url flow and falls back to the FEhome feed
+ * (YouTube retired the FEtrending page in 2025).
  */
 object InnertubeSearch {
 
@@ -664,38 +763,71 @@ object InnertubeSearch {
     private var visitorData: String? = null
 
     suspend fun search(query: String): List<VideoCard> = withContext(Dispatchers.IO) {
-        requestWithFallbacks("search") { root -> root.put("query", query) }
-    }
-
-    suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
-        requestWithFallbacks("browse") { root -> root.put("browseId", "FEtrending") }
-    }
-
-    private fun requestWithFallbacks(
-        endpoint: String,
-        fill: (JSONObject) -> JSONObject
-    ): List<VideoCard> {
         val failures = mutableListOf<String>()
         for (profile in profiles) {
             try {
-                val cards = post(profile, endpoint, fill)
-                if (cards.isNotEmpty()) return cards
-                failures += "${profile.label}: empty response"
+                val root = baseRoot(profile).put("query", query)
+                val cards = parseCards(postRaw(profile, "search", root))
+                if (cards.isNotEmpty()) return@withContext cards
+                failures += "${profile.label}: empty"
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
-                failures += "${profile.label}: ${t.message ?: t.javaClass.simpleName}"
+                failures += "${profile.label}: ${shortError(t)}"
             }
         }
         throw IOException(
-            "YouTube $endpoint failed (${failures.joinToString("; ").take(260)}). " +
+            "YouTube search failed (${failures.joinToString("; ").take(280)}). " +
                 "Check your connection and try again."
         )
     }
 
-    private fun post(
-        profile: Profile,
-        endpoint: String,
-        fill: (JSONObject) -> JSONObject
-    ): List<VideoCard> {
+    suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
+        val failures = mutableListOf<String>()
+        for (profile in profiles) {
+            try {
+                val cards = trendingForProfile(profile)
+                if (cards.isNotEmpty()) return@withContext cards
+                failures += "${profile.label}: empty"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures += "${profile.label}: ${shortError(t)}"
+            }
+        }
+        throw IOException(
+            "YouTube trending failed (${failures.joinToString("; ").take(280)}). " +
+                "Check your connection and try again."
+        )
+    }
+
+    private fun trendingForProfile(profile: Profile): List<VideoCard> {
+        try {
+            // yt-dlp flow: resolve the trending URL to its browse endpoint
+            // (browseId + params), then browse that endpoint.
+            val resolveRoot = baseRoot(profile)
+                .put("url", "https://www.youtube.com/feed/trending")
+            val resolved = postRaw(profile, "navigation/resolve_url", resolveRoot)
+            val browseEp = resolved.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")
+            val root = baseRoot(profile)
+            root.put(
+                "browseId",
+                browseEp?.optString("browseId")?.takeIf { it.isNotBlank() } ?: "FEtrending"
+            )
+            browseEp?.optString("params")?.takeIf { it.isNotBlank() }
+                ?.let { root.put("params", it) }
+            val cards = parseCards(postRaw(profile, "browse", root))
+            if (cards.isNotEmpty()) return cards
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // Fall through to the home feed below.
+        }
+        val homeRoot = baseRoot(profile).put("browseId", "FEhome")
+        return parseCards(postRaw(profile, "browse", homeRoot))
+    }
+
+    private fun baseRoot(profile: Profile): JSONObject {
         val clientObj = JSONObject()
             .put("clientName", profile.clientName)
             .put("clientVersion", profile.clientVersion)
@@ -706,65 +838,92 @@ object InnertubeSearch {
             clientObj.put("osName", "Android")
             clientObj.put("osVersion", "11")
         }
-        if (profile.clientName == "WEB") {
-            ensureVisitorData()?.let { clientObj.put("visitorData", it) }
-        }
-        val root = JSONObject().put(
+        ensureVisitorData()?.let { clientObj.put("visitorData", it) }
+        return JSONObject().put(
             "context",
-            JSONObject().put("client", clientObj)
+            JSONObject()
+                .put("client", clientObj)
+                .put("user", JSONObject().put("lockedSafetyMode", false))
+                .put("request", JSONObject().put("useSsl", true))
         )
-        fill(root)
+    }
 
+    private fun postRaw(profile: Profile, endpoint: String, root: JSONObject): JSONObject {
         val builder = okhttp3.Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/$endpoint?key=$API_KEY&prettyPrint=false")
             .header("Content-Type", "application/json")
             .header("User-Agent", profile.userAgent)
             .header("X-YouTube-Client-Name", profile.clientNameHeader)
             .header("X-YouTube-Client-Version", profile.clientVersion)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
             .post(root.toString().toRequestBody("application/json".toMediaType()))
-        if (profile.clientName != "ANDROID") {
-            builder.header("Origin", "https://www.youtube.com")
-            builder.header("Referer", "https://www.youtube.com/")
-        }
+        ensureVisitorData()?.let { builder.header("X-Goog-Visitor-Id", it) }
 
         HttpClients.client.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string()
-                ?: throw IOException("Empty response from YouTube")
+                ?: throw IOException("HTTP ${resp.code} (empty body)")
             if (!resp.isSuccessful) {
-                val snippet = text.take(180).replace("\n", " ")
-                throw IOException("HTTP ${resp.code} $snippet")
+                throw IOException("HTTP ${resp.code}")
             }
             val json = JSONObject(text)
-            val found = LinkedHashMap<String, VideoCard>()
-            walk(json) { renderer ->
-                val card = parseRenderer(renderer)
-                val cardUrl = card?.url
-                if (card != null && cardUrl != null && !found.containsKey(cardUrl)) {
-                    found[cardUrl] = card
-                }
-            }
-            return found.values.take(24).toList()
+            captureVisitorData(json)
+            return json
         }
     }
 
-    /** Best-effort visitorData bootstrap; the WEB profile works better with it. */
+    private fun parseCards(json: JSONObject): List<VideoCard> {
+        val found = LinkedHashMap<String, VideoCard>()
+        walk(json) { renderer ->
+            val card = parseRenderer(renderer)
+            val cardUrl = card?.url
+            if (card != null && cardUrl != null && !found.containsKey(cardUrl)) {
+                found[cardUrl] = card
+            }
+        }
+        return found.values.take(24).toList()
+    }
+
+    private fun shortError(t: Throwable): String =
+        (t.message ?: t.javaClass.simpleName).take(90)
+
+    private fun captureVisitorData(json: JSONObject) {
+        if (visitorData != null) return
+        val fromResponse = json.optJSONObject("responseContext")?.optString("visitorData")
+        if (!fromResponse.isNullOrBlank()) {
+            visitorData = fromResponse
+        }
+    }
+
+    /** Best-effort visitorData bootstrap from the YouTube homepage (like yt-dlp's ytcfg). */
     private fun ensureVisitorData(): String? {
         visitorData?.let { return it }
-        try {
-            val request = okhttp3.Request.Builder()
-                .url("https://www.youtube.com/")
-                .header("User-Agent", HttpClients.USER_AGENT)
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .build()
-            HttpClients.client.newCall(request).execute().use { resp ->
-                val body = resp.body?.string() ?: return null
-                val match = Regex("\"visitorData\":\"([^\"]+)\"").find(body)
-                if (match != null) {
-                    visitorData = match.groupValues[1]
+        val sources = listOf(
+            "https://www.youtube.com/" to HttpClients.USER_AGENT,
+            "https://m.youtube.com/" to
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        )
+        for ((url, ua) in sources) {
+            try {
+                val request = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("User-Agent", ua)
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .build()
+                HttpClients.client.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string()
+                    if (body != null) {
+                        val match = Regex("\"visitorData\":\"([^\"]+)\"").find(body)
+                        if (match != null) {
+                            visitorData = match.groupValues[1]
+                        }
+                    }
                 }
+            } catch (t: Throwable) {
+                // Try the next source.
             }
-        } catch (t: Throwable) {
-            // Optional: proceed without visitorData.
+            if (visitorData != null) return visitorData
         }
         return visitorData
     }
@@ -848,6 +1007,202 @@ object InnertubeSearch {
             sb.append(runs.optJSONObject(i)?.optString("text") ?: "")
         }
         return sb.toString().trim().takeIf { it.isNotBlank() }
+    }
+}
+
+/**
+ * Piped (open-source YouTube frontend) public API instances, used as extra
+ * search/trending sources. Instances are third-party and can be flaky,
+ * hence the short-timeout client and per-instance fallbacks.
+ */
+object PipedClient {
+
+    private val instances = listOf(
+        "https://pipedapi.adminforge.de",
+        "https://pipedapi.kavin.rocks",
+        "https://pipedapi.reallyaweso.me"
+    )
+
+    suspend fun search(query: String): List<VideoCard> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        getFirst({ instance -> "$instance/search?q=$encoded&filter=videos" }) { root ->
+            parseItems(root)
+        }
+    }
+
+    suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
+        getFirst({ instance -> "$instance/trending?region=US" }) { root ->
+            parseItems(root)
+        }
+    }
+
+    private fun getFirst(
+        path: (String) -> String,
+        parse: (Any) -> List<VideoCard>
+    ): List<VideoCard> {
+        val failures = mutableListOf<String>()
+        for (instance in instances) {
+            try {
+                val text = getText(path(instance))
+                val root: Any = if (text.trimStart().startsWith("[")) {
+                    JSONArray(text)
+                } else {
+                    JSONObject(text)
+                }
+                val cards = parse(root)
+                if (cards.isNotEmpty()) return cards
+                failures += "$instance: empty"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures += "$instance: ${t.message ?: t.javaClass.simpleName}"
+            }
+        }
+        throw IOException("Piped failed (${failures.joinToString("; ").take(220)})")
+    }
+
+    private fun getText(url: String): String {
+        val request = okhttp3.Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClients.USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+        HttpClients.apiClient.newCall(request).execute().use { resp ->
+            val text = resp.body?.string() ?: throw IOException("HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            return text
+        }
+    }
+
+    private fun parseItems(root: Any): List<VideoCard> {
+        val arr: JSONArray = when (root) {
+            is JSONArray -> root
+            is JSONObject -> root.optJSONArray("items") ?: return emptyList()
+            else -> return emptyList()
+        }
+        val out = mutableListOf<VideoCard>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val rawUrl = o.optString("url")
+            val title = o.optString("title")
+            if (rawUrl.isBlank() || title.isBlank()) continue
+            val url = if (rawUrl.startsWith("http")) rawUrl else "https://www.youtube.com$rawUrl"
+            val views = if (o.has("views") && !o.isNull("views")) o.optLong("views") else 0L
+            val viewsText = o.optString("views")
+            val uploaded = o.optString("uploadedDate").takeIf { it.isNotBlank() }
+            val viewsLine = Formatters.formatCount(views)
+                .ifBlank { uploaded ?: viewsText.ifBlank { "YouTube" } }
+            val dur = if (o.has("duration") && !o.isNull("duration")) o.optLong("duration") else 0L
+            out += VideoCard(
+                title = title,
+                channel = o.optString("uploaderName").ifBlank { "YouTube" },
+                viewsLine = viewsLine,
+                duration = Formatters.formatDuration(dur),
+                thumbUrl = o.optString("thumbnailUrl"),
+                url = url,
+                viewCount = views
+            )
+        }
+        return out.take(24)
+    }
+}
+
+/**
+ * Invidious (open-source YouTube frontend) public API instances, used as
+ * extra search/trending sources after Piped.
+ */
+object InvidiousClient {
+
+    private val instances = listOf(
+        "https://yewtu.be",
+        "https://invidious.privacyredirect.com",
+        "https://inv.nadeko.net",
+        "https://invidious.f5.si"
+    )
+
+    suspend fun search(query: String): List<VideoCard> = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        getFirst { instance -> "$instance/api/v1/search?q=$encoded&type=video" }
+    }
+
+    suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
+        // /popular is Invidious' trending-equivalent feed.
+        getFirst { instance -> "$instance/api/v1/popular" }
+    }
+
+    private fun getFirst(path: (String) -> String): List<VideoCard> {
+        val failures = mutableListOf<String>()
+        for (instance in instances) {
+            try {
+                val text = getText(path(instance))
+                val cards = parseItems(JSONArray(text))
+                if (cards.isNotEmpty()) return cards
+                failures += "$instance: empty"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures += "$instance: ${t.message ?: t.javaClass.simpleName}"
+            }
+        }
+        throw IOException("Invidious failed (${failures.joinToString("; ").take(220)})")
+    }
+
+    private fun getText(url: String): String {
+        val request = okhttp3.Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClients.USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+        HttpClients.apiClient.newCall(request).execute().use { resp ->
+            val text = resp.body?.string() ?: throw IOException("HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            return text
+        }
+    }
+
+    private fun parseItems(arr: JSONArray): List<VideoCard> {
+        val out = mutableListOf<VideoCard>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val videoId = o.optString("videoId")
+            val title = o.optString("title")
+            if (videoId.isBlank() || title.isBlank()) continue
+            var thumb = ""
+            val thumbs = o.optJSONArray("videoThumbnails")
+            if (thumbs != null) {
+                for (j in 0 until thumbs.length()) {
+                    val t = thumbs.optJSONObject(j) ?: continue
+                    val u = t.optString("url")
+                    if (u.isBlank()) continue
+                    thumb = u
+                    if (t.optString("quality") == "maxres") break
+                }
+            }
+            if (thumb.startsWith("//")) thumb = "https:$thumb"
+            val views = if (o.has("viewCount") && !o.isNull("viewCount")) {
+                o.optLong("viewCount")
+            } else {
+                0L
+            }
+            val published = o.optString("publishedText").takeIf { it.isNotBlank() }
+            val viewsLine = Formatters.formatCount(views)
+                .ifBlank { published ?: "YouTube" }
+            val lengthSeconds = if (o.has("lengthSeconds") && !o.isNull("lengthSeconds")) {
+                o.optLong("lengthSeconds")
+            } else {
+                0L
+            }
+            out += VideoCard(
+                title = title,
+                channel = o.optString("author").ifBlank { "YouTube" },
+                viewsLine = viewsLine,
+                duration = Formatters.formatDuration(lengthSeconds),
+                thumbUrl = thumb,
+                url = "https://www.youtube.com/watch?v=$videoId",
+                viewCount = views
+            )
+        }
+        return out.take(24)
     }
 }
 

@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.IOException
 
@@ -211,12 +212,30 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     }
 
     suspend fun performYoutubeSearch(query: String): List<VideoCard> {
-        try {
-            val cards = YtDlpEngine.search(context, "ytsearch20:$query")
-            return cards.ifEmpty { InnertubeSearch.search(query) }
-        } catch (t: Throwable) {
-            return InnertubeSearch.search(query)
+        val failures = mutableListOf<String>()
+
+        suspend fun attempt(label: String, block: suspend () -> List<VideoCard>): List<VideoCard>? {
+            try {
+                val cards = block()
+                if (cards.isNotEmpty()) return cards
+                failures += "$label: empty"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures += "$label: ${t.message ?: t.javaClass.simpleName}"
+            }
+            return null
         }
+
+        attempt("NewPipe") { NewPipeYouTubeEngine.search(context, query) }?.let { return it }
+        attempt("yt-dlp") { YtDlpEngine.search(context, "ytsearch20:$query") }?.let { return it }
+        attempt("InnerTube") { InnertubeSearch.search(query) }?.let { return it }
+        attempt("Piped") { PipedClient.search(query) }?.let { return it }
+        attempt("Invidious") { InvidiousClient.search(query) }?.let { return it }
+
+        throw IOException(
+            "Search failed on all engines (${failures.joinToString("; ").take(280)})"
+        )
     }
 
     fun submitSearch(query: String) {
