@@ -45,6 +45,15 @@ jobs:
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Chaquopy builds a Python venv with the runner's python3 and pip-installs
+      # yt-dlp into it. Make sure venv/ensurepip exists on the runner.
+      - name: Ensure host Python venv (Chaquopy build)
+        run: |
+          python3 --version || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-venv python3-dev || true
+          python3 -c "import venv, ensurepip; print('host python venv OK')" || echo "host python venv INCOMPLETE"
+
       # Install cmdline-tools + Android 35 directly with sdkmanager.
       # (Avoids depending on third-party setup actions; ubuntu runners
       # already provide ANDROID_HOME, we only add the missing packages.)
@@ -108,11 +117,23 @@ jobs:
           BUILD_EXIT=${PIPESTATUS[0]}
           if [ "$BUILD_EXIT" -ne 0 ]; then
             echo "===== Build failed - surfacing error lines as annotations ====="
-            grep -E "^e: |ERROR|error:|FAILURE:|What went wrong|Could not|Execution failed|Unresolved reference|Compilation error|Missing class|Caused by|R8:|warning: " /tmp/build-output.log | head -30 | while IFS= read -r line; do
+            echo "::error::DIAG python3: $(python3 --version 2>&1)"
+            echo "::error::DIAG pip: $(python3 -m pip --version 2>&1 | head -1)"
+            echo "::error::DIAG venv: $(python3 -c "import venv, ensurepip; print('venv+ensurepip OK')" 2>&1 | head -1)"
+            grep -E -i "^e: |error|FAILURE:|What went wrong|Could not|Execution failed|Unresolved reference|Compilation error|Missing class|Caused by|R8:|warning|pip|Traceback|ModuleNotFound|No module|ensurepip|venv|chaquo|BuildPython|Retrying|non-zero" /tmp/build-output.log | head -25 | while IFS= read -r line; do
               echo "::error::$line"
             done || true
+            FAIL_LINE=$(grep -n "FAILURE: Build failed" /tmp/build-output.log | head -1 | cut -d: -f1)
+            if [ -n "$FAIL_LINE" ]; then
+              START=$((FAIL_LINE - 45))
+              if [ "$START" -lt 1 ]; then START=1; fi
+              echo "::error::DIAG context lines $START-$FAIL_LINE:"
+              sed -n "${START},${FAIL_LINE}p" /tmp/build-output.log | while IFS= read -r line; do
+                echo "::error::CTX: $line"
+              done || true
+            fi
             echo "===== Last lines of the build log ====="
-            tail -15 /tmp/build-output.log | while IFS= read -r line; do
+            tail -10 /tmp/build-output.log | while IFS= read -r line; do
               echo "::error::LOG: $line"
             done || true
             exit "$BUILD_EXIT"

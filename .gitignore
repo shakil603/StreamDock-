@@ -13,3 +13,7 @@ captures/
 *.apk
 *.aab
 .DS_Store
+
+# Python (Chaquopy bridge tests)
+__pycache__/
+*.pyc
