@@ -736,7 +736,7 @@ object TrackMuxer {
             val audioTrack = findTrack(audioExtractor, wantVideo = false)
             if (videoTrack < 0 || audioTrack < 0) return false
 
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.MUXER_OUTPUT_MPEG_4)
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val videoOutTrack = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
             val audioOutTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrack))
             muxer.start()

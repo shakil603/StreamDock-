@@ -637,7 +637,10 @@ private fun PlatformChip(platform: Platform, selected: Boolean, onClick: () -> U
             .height(52.dp)
             .shadow(if (selected) 4.dp else 3.dp, shape)
             .clip(shape)
-            .background(if (selected) SDColors.BrandGradient else Color.White)
+            .then(
+                if (selected) Modifier.background(SDColors.BrandGradient)
+                else Modifier.background(Color.White)
+            )
             .clickable { onClick() }
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically

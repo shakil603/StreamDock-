@@ -418,7 +418,7 @@ object GenericExtractor {
 
         // Nothing embedded in the page: try the Cobalt API.
         val cobaltUrl = CobaltClient.resolve(context, url)
-        ResolvedMedia(
+        return ResolvedMedia(
             title = title,
             uploader = UrlUtils.hostOf(url),
             thumbUrl = thumb,
