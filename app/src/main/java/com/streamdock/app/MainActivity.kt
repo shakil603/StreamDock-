@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -141,6 +142,14 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     var isSearching by remember { mutableStateOf(false) }
     var searchFieldKey by remember { mutableStateOf(0) }
 
+    // Real home feed (yt-dlp trending -> Innertube fallback). Errors surface
+    // as strings in the UI; this state machine never throws out of Compose,
+    // so a feed failure can never crash the app.
+    var feedCards by remember { mutableStateOf<List<VideoCard>>(emptyList()) }
+    var feedLoading by remember { mutableStateOf(true) }
+    var feedError by remember { mutableStateOf<String?>(null) }
+    var feedReloadKey by remember { mutableStateOf(0) }
+
     val activeDownload by DownloadRepository.active.collectAsState()
     val library by DownloadRepository.library.collectAsState()
 
@@ -168,7 +177,7 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
 
     fun launchResolve(
         loadingMessage: String,
-        makeError: (Exception) -> ResolveSheetState,
+        makeError: (Throwable) -> ResolveSheetState,
         block: suspend () -> ResolvedMedia
     ) {
         focusManager.clearFocus()
@@ -177,8 +186,9 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
             try {
                 val media = block()
                 sheet = ResolveSheetState.Options(media)
-            } catch (e: Exception) {
-                sheet = makeError(e)
+            } catch (t: Throwable) {
+                // Never let an engine crash take the app down with it.
+                sheet = makeError(t)
             }
         }
     }
@@ -200,12 +210,21 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
         }
     }
 
+    suspend fun performYoutubeSearch(query: String): List<VideoCard> {
+        try {
+            val cards = YtDlpEngine.search(context, "ytsearch20:$query")
+            return cards.ifEmpty { InnertubeSearch.search(query) }
+        } catch (t: Throwable) {
+            return InnertubeSearch.search(query)
+        }
+    }
+
     fun submitSearch(query: String) {
         focusManager.clearFocus()
         isSearching = true
         scope.launch {
             try {
-                val results = InnertubeSearch.search(query)
+                val results = performYoutubeSearch(query)
                 if (results.isEmpty()) {
                     sheet = ResolveSheetState.Error(
                         title = "No results found",
@@ -216,10 +235,10 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                     searchTitle = query
                     tab = Tab.HOME
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 sheet = ResolveSheetState.Error(
                     title = "Search failed",
-                    message = e.message ?: "YouTube search is unavailable right now. Check your connection and try again."
+                    message = t.message ?: "YouTube search is unavailable right now. Check your connection and try again."
                 )
             } finally {
                 isSearching = false
@@ -246,32 +265,15 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
         }
     }
 
-    fun resolveDemoCard(card: VideoCard) {
-        launchResolve(
-            loadingMessage = "Finding the original video on YouTube…",
-            makeError = { e ->
-                ResolveSheetState.Error(
-                    title = "Couldn't find the original",
-                    message = (e.message ?: "No matching video was found.") +
-                        "\n\nTip: open this search on YouTube and pick the exact video.",
-                    actionLabel = "Search on YouTube",
-                    actionUrl = "https://www.youtube.com/results?search_query=" + Uri.encode(card.title)
-                )
-            }
-        ) {
-            val results = InnertubeSearch.search(card.title)
-            val firstUrl = results.firstOrNull()?.url
-                ?: throw IOException("No matching YouTube video found for this trending card.")
-            YouTubeEngine.resolve(firstUrl)
-        }
-    }
-
     fun resolveResultCard(card: VideoCard) {
-        val url = card.url
-        if (card.isDemo || url.isNullOrBlank()) {
-            resolveDemoCard(card)
-        } else {
+        val url = card.url?.takeIf { it.isNotBlank() }
+        if (url != null) {
             resolveUrl(url)
+        } else {
+            sheet = ResolveSheetState.Error(
+                title = "No link for this video",
+                message = "This result did not include a watch link. Try the search bar instead."
+            )
         }
     }
 
@@ -294,12 +296,34 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
             )
             sheet = ResolveSheetState.Hidden
             showMessage("Download started")
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             sheet = ResolveSheetState.Error(
                 title = "Couldn't start download",
-                message = e.message ?: "Something went wrong starting the download."
+                message = t.message ?: "Something went wrong starting the download."
             )
         }
+    }
+
+    suspend fun loadFeed() {
+        feedLoading = true
+        feedError = null
+        try {
+            val cards = TrendingFetcher.fetchTrending(context)
+            feedCards = cards
+            if (cards.isEmpty()) {
+                feedError = "Trending is empty right now. Tap Retry to load it again."
+            }
+        } catch (t: Throwable) {
+            feedError = t.message
+                ?: "Couldn't load trending videos. Check your connection and tap Retry."
+        } finally {
+            feedLoading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { loadFeed() }
+    LaunchedEffect(feedReloadKey) {
+        if (feedReloadKey > 0) loadFeed()
     }
 
     LaunchedEffect(sharedText) {
@@ -319,6 +343,10 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                         resultsTitle = searchTitle,
                         isSearching = isSearching,
                         searchFieldKey = searchFieldKey,
+                        feedCards = feedCards,
+                        feedLoading = feedLoading,
+                        feedError = feedError,
+                        onRetryFeed = { feedReloadKey++ },
                         onPlatformSelect = { platform = it },
                         onSubmitSearch = { resolveInput(it) },
                         onClearSearch = {
@@ -332,7 +360,10 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                     )
 
                     Tab.TRENDING -> TrendingScreen(
-                        cards = DemoTrending.items.sortedByDescending { it.viewCount },
+                        cards = feedCards,
+                        isLoading = feedLoading,
+                        errorMessage = feedError,
+                        onRetry = { feedReloadKey++ },
                         onDownload = { resolveResultCard(it) }
                     )
 
@@ -442,6 +473,10 @@ private fun HomeScreen(
     resultsTitle: String,
     isSearching: Boolean,
     searchFieldKey: Int,
+    feedCards: List<VideoCard>,
+    feedLoading: Boolean,
+    feedError: String?,
+    onRetryFeed: () -> Unit,
     onPlatformSelect: (Platform) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
@@ -451,7 +486,9 @@ private fun HomeScreen(
 ) {
     var query by remember(searchFieldKey) { mutableStateOf("") }
     val showResults = results != null
-    val cards = results ?: DemoTrending.items
+    val cards = results ?: feedCards
+    val showFeedLoading = !showResults && feedLoading && feedCards.isEmpty()
+    val showFeedError = !showResults && !feedLoading && feedError != null
 
     Column(
         Modifier
@@ -525,6 +562,31 @@ private fun HomeScreen(
                 Spacer(Modifier.height(14.dp))
                 Text("Searching YouTube…", color = SDColors.GrayText, fontSize = 14.sp)
             }
+        } else if (showFeedLoading) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                CircularProgressIndicator(color = SDColors.BrandRed)
+                Spacer(Modifier.height(14.dp))
+                Text("Loading trending videos…", color = SDColors.GrayText, fontSize = 14.sp)
+            }
+        } else if (showFeedError) {
+            FeedMessage(
+                title = "Couldn't load trending",
+                message = feedError ?: "",
+                actionLabel = "Retry",
+                onAction = onRetryFeed
+            )
+        } else if (cards.isEmpty()) {
+            FeedMessage(
+                title = "Nothing to show yet",
+                message = "Search for a video above, or paste a link with the centre button.",
+                actionLabel = null,
+                onAction = null
+            )
         } else {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val cardWidth = (maxWidth - 14.dp) / 2
@@ -671,23 +733,14 @@ private fun VideoGridCard(
                 .aspectRatio(1.58f)
                 .clip(RoundedCornerShape(18.dp))
         ) {
-            if (card.thumbRes != null) {
-                Image(
-                    painter = painterResource(card.thumbRes),
-                    contentDescription = card.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                AsyncImage(
-                    model = card.thumbUrl,
-                    contentDescription = card.title,
-                    contentScale = ContentScale.Crop,
-                    placeholder = painterResource(R.drawable.thumb_beach),
-                    error = painterResource(R.drawable.thumb_beach),
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            AsyncImage(
+                model = card.thumbUrl,
+                contentDescription = card.title,
+                contentScale = ContentScale.Crop,
+                placeholder = painterResource(R.drawable.thumb_placeholder),
+                error = painterResource(R.drawable.thumb_placeholder),
+                modifier = Modifier.fillMaxSize()
+            )
             if (card.duration.isNotBlank()) {
                 Box(
                     Modifier
@@ -759,10 +812,58 @@ private fun DownloadCircleButton(onClick: () -> Unit) {
     }
 }
 
+@Composable
+private fun FeedMessage(
+    title: String,
+    message: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 40.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(title, color = SDColors.Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            message,
+            color = SDColors.GrayText,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SDColors.BrandGradient)
+                    .clickable { onAction() }
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    actionLabel,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
 /* ----------------------------- Trending tab ----------------------------- */
 
 @Composable
-private fun TrendingScreen(cards: List<VideoCard>, onDownload: (VideoCard) -> Unit) {
+private fun TrendingScreen(
+    cards: List<VideoCard>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onDownload: (VideoCard) -> Unit
+) {
     Column(
         Modifier
             .fillMaxSize()
@@ -777,9 +878,44 @@ private fun TrendingScreen(cards: List<VideoCard>, onDownload: (VideoCard) -> Un
         Text("Most viewed right now", color = SDColors.GrayText, fontSize = 13.sp)
         Spacer(Modifier.height(18.dp))
 
-        cards.forEachIndexed { index, card ->
-            TrendingRow(rank = index + 1, card = card, onDownload = { onDownload(card) })
-            Spacer(Modifier.height(12.dp))
+        when {
+            isLoading && cards.isEmpty() -> {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = SDColors.BrandRed)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Loading trending videos…", color = SDColors.GrayText, fontSize = 14.sp)
+                }
+            }
+
+            errorMessage != null && cards.isEmpty() -> {
+                FeedMessage(
+                    title = "Couldn't load trending",
+                    message = errorMessage,
+                    actionLabel = "Retry",
+                    onAction = onRetry
+                )
+            }
+
+            cards.isEmpty() -> {
+                FeedMessage(
+                    title = "Nothing trending yet",
+                    message = "Trending is empty right now. Tap Retry, or search for a video on Home.",
+                    actionLabel = "Retry",
+                    onAction = onRetry
+                )
+            }
+
+            else -> {
+                cards.forEachIndexed { index, card ->
+                    TrendingRow(rank = index + 1, card = card, onDownload = { onDownload(card) })
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -804,23 +940,14 @@ private fun TrendingRow(rank: Int, card: VideoCard, onDownload: () -> Unit) {
                 .height(68.dp)
                 .clip(RoundedCornerShape(12.dp))
         ) {
-            if (card.thumbRes != null) {
-                Image(
-                    painter = painterResource(card.thumbRes),
-                    contentDescription = card.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                AsyncImage(
-                    model = card.thumbUrl,
-                    contentDescription = card.title,
-                    contentScale = ContentScale.Crop,
-                    placeholder = painterResource(R.drawable.thumb_beach),
-                    error = painterResource(R.drawable.thumb_beach),
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            AsyncImage(
+                model = card.thumbUrl,
+                contentDescription = card.title,
+                contentScale = ContentScale.Crop,
+                placeholder = painterResource(R.drawable.thumb_placeholder),
+                error = painterResource(R.drawable.thumb_placeholder),
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 Modifier
                     .align(Alignment.TopStart)

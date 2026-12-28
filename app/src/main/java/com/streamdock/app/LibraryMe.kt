@@ -174,8 +174,8 @@ private fun LibraryRow(item: LibraryItem, onOpen: () -> Unit, onDelete: () -> Un
                 model = item.thumbUrl,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
-                placeholder = painterResource(R.drawable.thumb_beach),
-                error = painterResource(R.drawable.thumb_beach),
+                placeholder = painterResource(R.drawable.thumb_placeholder),
+                error = painterResource(R.drawable.thumb_placeholder),
                 modifier = Modifier
                     .width(96.dp)
                     .height(62.dp)
@@ -324,9 +324,9 @@ fun MeScreen(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("YouTube engine", color = SDColors.Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Video engine", color = SDColors.Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "NewPipeExtractor v0.26.1 • open source (GPL-3.0)",
+                        "yt-dlp (Python, via Chaquopy) • open source",
                         color = SDColors.GrayText,
                         fontSize = 12.5.sp
                     )
@@ -438,13 +438,13 @@ fun MeScreen(
         MeCard("About & open source") {
             AboutRow("Source code (GitHub)") { onOpenUrl("https://github.com/shakil603/StreamDock-") }
             DividerLine()
-            AboutRow("NewPipeExtractor (GPL-3.0)") { onOpenUrl("https://github.com/TeamNewPipe/NewPipeExtractor") }
+            AboutRow("yt-dlp (Python)") { onOpenUrl("https://github.com/yt-dlp/yt-dlp") }
             DividerLine()
             AboutRow("Cobalt (AGPL-3.0)") { onOpenUrl("https://github.com/imputnet/cobalt") }
             Spacer(Modifier.height(10.dp))
             Text(
-                "StreamDock is free and open source. The YouTube engine is NewPipeExtractor " +
-                    "(GPL-3.0); the optional Cobalt fallback is by the Cobalt contributors (AGPL-3.0). " +
+                "StreamDock is free and open source. Videos are resolved with yt-dlp " +
+                    "(Python, via Chaquopy); the optional Cobalt fallback is by the Cobalt contributors (AGPL-3.0). " +
                     "Please download only content you own or that is free to share.",
                 color = SDColors.LightGray,
                 fontSize = 12.sp,

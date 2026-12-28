@@ -93,8 +93,8 @@ fun OptionsSheet(
                         model = media.thumbUrl,
                         contentDescription = media.title,
                         contentScale = ContentScale.Crop,
-                        placeholder = painterResource(R.drawable.thumb_beach),
-                        error = painterResource(R.drawable.thumb_beach),
+                        placeholder = painterResource(R.drawable.thumb_placeholder),
+                        error = painterResource(R.drawable.thumb_placeholder),
                         modifier = Modifier
                             .width(118.dp)
                             .height(72.dp)

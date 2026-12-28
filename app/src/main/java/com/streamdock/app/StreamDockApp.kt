@@ -2,30 +2,28 @@ package com.streamdock.app
 
 import android.app.Application
 import android.content.Context
-import org.schabi.newpipe.extractor.NewPipe
+import android.util.Log
 
 /**
- * Application entry point. Initialises the NewPipeExtractor engine exactly
- * once (with our OkHttp downloader) and loads the saved download library.
+ * Application entry point. Warms up the embedded Python/yt-dlp engine
+ * (Chaquopy usually auto-starts it via its content provider; this is a
+ * guarded no-op in that case) and loads the saved download library.
+ * Engine warm-up failures must never crash app startup.
  */
 class StreamDockApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!initialized) {
-            synchronized(this) {
-                if (!initialized) {
-                    NewPipe.init(OkHttpDownloader(HttpClients.client))
-                    initialized = true
-                }
-            }
+        try {
+            YtDlpEngine.init(this)
+        } catch (t: Throwable) {
+            Log.w(TAG, "yt-dlp engine warm-up failed; will retry on first use", t)
         }
         DownloadRepository.load(this)
     }
 
     companion object {
-        @Volatile
-        private var initialized = false
+        private const val TAG = "StreamDockApp"
     }
 }
 

@@ -20,9 +20,8 @@ enum class Tab(val label: String) {
 }
 
 /**
- * One video card in the grid. Demo trending cards use a local drawable
- * ([thumbRes]); real search results use a remote [thumbUrl] and carry the
- * original watch [url] so the card download button can resolve it.
+ * One real video card (from yt-dlp search/trending or the Innertube feed).
+ * Nothing on screen is placeholder/demo data.
  */
 data class VideoCard(
     val title: String,
@@ -30,72 +29,10 @@ data class VideoCard(
     val viewsLine: String,
     val duration: String,
     val thumbUrl: String? = null,
-    val thumbRes: Int? = null,
     val url: String? = null,
-    /** Numeric view count used only for sorting the Trending tab. */
-    val viewCount: Long = 0L,
-    val isDemo: Boolean = false
+    /** Numeric view count used for sorting the Trending tab. */
+    val viewCount: Long = 0L
 )
-
-/** The exact "Trending Now" content from the reference design. */
-object DemoTrending {
-    val items: List<VideoCard> = listOf(
-        VideoCard(
-            title = "4K Tropical Paradise | Relaxing Beach Video with Nature Sounds",
-            channel = "Nature Relaxation",
-            viewsLine = "2.3M views • 3 days ago",
-            duration = "10:28",
-            thumbRes = R.drawable.thumb_beach,
-            viewCount = 2_300_000L,
-            isDemo = true
-        ),
-        VideoCard(
-            title = "Cyberpunk 2077 – Night City Live Walkthrough",
-            channel = "Gaming Realm",
-            viewsLine = "1.8M views • 5 days ago",
-            duration = "8:16",
-            thumbRes = R.drawable.thumb_cyberpunk,
-            viewCount = 1_800_000L,
-            isDemo = true
-        ),
-        VideoCard(
-            title = "Creamy Garlic Parmesan Pasta Recipe",
-            channel = "Tasty Bites",
-            viewsLine = "1.2M views • 1 week ago",
-            duration = "6:45",
-            thumbRes = R.drawable.thumb_pasta,
-            viewCount = 1_200_000L,
-            isDemo = true
-        ),
-        VideoCard(
-            title = "The Universe Explained: From Big Bang to Black Holes",
-            channel = "Cosmic Minds",
-            viewsLine = "3.7M views • 1 week ago",
-            duration = "11:07",
-            thumbRes = R.drawable.thumb_universe,
-            viewCount = 3_700_000L,
-            isDemo = true
-        ),
-        VideoCard(
-            title = "10-Minute Full Body Workout at Home",
-            channel = "FitLife",
-            viewsLine = "2.6M views • 2 weeks ago",
-            duration = "9:23",
-            thumbRes = R.drawable.thumb_workout,
-            viewCount = 2_600_000L,
-            isDemo = true
-        ),
-        VideoCard(
-            title = "Funny Puppies Moments That Will Make You Smile",
-            channel = "Pet Paradise",
-            viewsLine = "1.5M views • 2 weeks ago",
-            duration = "7:19",
-            thumbRes = R.drawable.thumb_puppy,
-            viewCount = 1_500_000L,
-            isDemo = true
-        )
-    )
-}
 
 enum class OptionKind {
     /** Single file already containing video + audio. */

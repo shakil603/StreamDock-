@@ -1,6 +1,9 @@
 package com.streamdock.app
 
 import android.content.Context
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -8,12 +11,6 @@ import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.downloader.Downloader
-import org.schabi.newpipe.extractor.downloader.Request
-import org.schabi.newpipe.extractor.downloader.Response
-import org.schabi.newpipe.extractor.stream.AudioStream
-import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.IOException
 import java.net.URI
 import java.util.Locale
@@ -45,45 +42,6 @@ object HttpClients {
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
-    }
-}
-
-/**
- * Bridges NewPipeExtractor to OkHttp. This is the small piece of glue the
- * extractor needs: the extractor asks for pages, this class fetches them.
- */
-class OkHttpDownloader(private val client: OkHttpClient) : Downloader() {
-
-    override fun execute(request: Request): Response {
-        val method = request.httpMethod().uppercase(Locale.US)
-        val data = request.dataToSend()
-        val body = when {
-            data != null -> data.toRequestBody()
-            method == "POST" || method == "PUT" || method == "PATCH" ->
-                ByteArray(0).toRequestBody()
-            else -> null
-        }
-
-        val builder = okhttp3.Request.Builder()
-            .url(request.url())
-            .method(method, body)
-            .header("User-Agent", HttpClients.USER_AGENT)
-
-        for ((name, values) in request.headers()) {
-            builder.removeHeader(name)
-            values.forEach { builder.header(name, it) }
-        }
-
-        client.newCall(builder.build()).execute().use { resp ->
-            val bodyText = resp.body?.string() ?: ""
-            return Response(
-                resp.code,
-                resp.message,
-                resp.headers.toMultimap(),
-                bodyText,
-                resp.request.url.toString()
-            )
-        }
     }
 }
 
@@ -135,153 +93,385 @@ object UrlUtils {
             host.contains("tiktok") -> "TikTok"
             host.contains("twitter") || host.contains("x.com") -> "Twitter"
             host.contains("soundcloud") -> "SoundCloud"
+            host.contains("vimeo") -> "Vimeo"
+            host.contains("dailymotion") -> "Dailymotion"
+            host.contains("twitch") -> "Twitch"
             else -> host.removePrefix("www.")
         }
     }
 }
 
 /**
- * YouTube engine: NewPipeExtractor (the open-source core of NewPipe).
- * Returns progressive (with-sound) streams, video-only streams paired with
- * the best audio track for merging, and audio-only streams.
+ * Primary engine: **yt-dlp** (Python, via Chaquopy) — the same extractor
+ * used by desktop yt-dlp, supporting 1000+ sites. The Python bridge lives
+ * in `src/main/python/streamdock.py` and always returns JSON.
+ *
+ * This engine only *resolves* a link into concrete format URLs; the file
+ * download itself is done by the Kotlin downloader, and separate
+ * video-only/audio-only pairs are merged on-device with MediaMuxer.
  */
-object YouTubeEngine {
+object YtDlpEngine {
 
-    suspend fun resolve(url: String): ResolvedMedia = withContext(Dispatchers.IO) {
-        val extractor = ServiceList.YouTube.getStreamExtractor(url)
-        extractor.fetchPage()
+    @Volatile
+    private var initialized = false
 
-        val title = extractor.name ?: "YouTube video"
-        val uploader = extractor.uploaderName ?: "Unknown channel"
-        val thumb = extractor.thumbnails?.lastOrNull()?.url ?: ""
-        val durationText = Formatters.formatDuration(extractor.length)
-        val viewsText = Formatters.formatCount(extractor.viewCount)
-
-        val progressive: List<VideoStream> = extractor.videoStreams ?: emptyList()
-        val videoOnly: List<VideoStream> = extractor.videoOnlyStreams ?: emptyList()
-        val audios: List<AudioStream> = extractor.audioStreams ?: emptyList()
-
-        val bestM4aAudio = audios.firstOrNull { it.format?.suffix == "m4a" }
-        val bestAudio = audios.maxByOrNull { it.averageBitrate }
-
-        val progressiveOptions = progressive
-            .sortedByDescending { resolutionValue(it.resolution) }
-            .distinctBy { "${it.resolution}|${it.format?.suffix}" }
-            .take(4)
-            .map { v ->
-                val suffix = v.format?.suffix ?: "mp4"
-                DownloadOption(
-                    id = "prog-${v.resolution}-$suffix",
-                    label = "${v.resolution} • With sound",
-                    formatLabel = suffix.uppercase(Locale.US),
-                    ext = suffix,
-                    mime = v.format?.mimeType ?: "video/mp4",
-                    kind = OptionKind.PROGRESSIVE,
-                    videoUrl = v.content
-                )
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            try {
+                if (!Python.isStarted()) {
+                    Python.start(AndroidPlatform(context.applicationContext))
+                }
+                initialized = true
+            } catch (t: Throwable) {
+                // Leave uninitialized: resolve() retries and surfaces the error.
+                initialized = false
             }
+        }
+    }
 
-        val mergedOptions = videoOnly
-            .sortedWith(
-                compareBy<VideoStream> { if (it.format?.suffix == "mp4") 0 else 1 }
-                    .thenByDescending { resolutionValue(it.resolution) }
-            )
-            .distinctBy { "${it.resolution}|${it.format?.suffix}" }
-            .take(6)
-            .mapNotNull { v ->
-                val audio = if (v.format?.suffix == "mp4") {
-                    bestM4aAudio ?: bestAudio
+    suspend fun resolve(context: Context, url: String): ResolvedMedia =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val json = callBridge("extract_info", url)
+            val error = json.optString("error")
+            if (error.isNotBlank() && !json.has("formats")) {
+                throw IOException(friendlyError(error))
+            }
+            buildResolved(json, url)
+        }
+
+    suspend fun search(context: Context, searchUrl: String): List<VideoCard> =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val json = callBridge("search", searchUrl)
+            val error = json.optString("error")
+            if (error.isNotBlank() && !json.has("items")) {
+                throw IOException(friendlyError(error))
+            }
+            parseItems(json)
+        }
+
+    suspend fun trending(context: Context): List<VideoCard> =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val json = callBridge("trending")
+            val error = json.optString("error")
+            if (error.isNotBlank() && !json.has("items")) {
+                throw IOException(friendlyError(error))
+            }
+            parseItems(json)
+        }
+
+    private fun callBridge(function: String, vararg args: Any): JSONObject {
+        val py = try {
+            Python.getInstance()
+        } catch (t: Throwable) {
+            throw IOException("Python engine is not available on this device.", t)
+        }
+        val out = py.getModule("streamdock").callAttr(function, *args).toString()
+        return JSONObject(out)
+    }
+
+    private data class Fmt(
+        val formatId: String,
+        val ext: String,
+        val vcodec: String,
+        val acodec: String,
+        val height: Int,
+        val abr: Int,
+        val url: String
+    ) {
+        val isVideo: Boolean get() = vcodec.isNotBlank() && vcodec != "none"
+        val isAudio: Boolean get() = acodec.isNotBlank() && acodec != "none"
+    }
+
+    private fun buildResolved(json: JSONObject, sourceUrl: String): ResolvedMedia {
+        val title = json.optString("title").ifBlank { "Untitled video" }
+        val uploader = json.optString("uploader").ifBlank { UrlUtils.hostOf(sourceUrl) }
+        val thumb = json.optString("thumbnail")
+        val durationText = Formatters.formatDuration(json.optLong("duration"))
+        val viewsText = Formatters.formatCount(json.optLong("view_count"))
+        val webpage = json.optString("webpage_url").ifBlank { sourceUrl }
+
+        val formats = mutableListOf<Fmt>()
+        val arr = json.optJSONArray("formats")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val formatUrl = o.optString("url")
+                if (formatUrl.isBlank()) continue
+                val cleanPath = formatUrl.substringBefore('?').lowercase(Locale.US)
+                // HLS/DASH manifests are not single files our downloader can save.
+                if (cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".mpd")) continue
+                val abrValue = when {
+                    o.has("abr") && !o.isNull("abr") -> o.optDouble("abr").toInt()
+                    o.has("tbr") && !o.isNull("tbr") -> o.optDouble("tbr").toInt()
+                    else -> 0
+                }
+                val heightValue = if (o.has("height") && !o.isNull("height")) {
+                    o.optInt("height")
                 } else {
-                    bestAudio
-                } ?: return@mapNotNull null
+                    0
+                }
+                formats.add(
+                    Fmt(
+                        formatId = o.optString("format_id"),
+                        ext = o.optString("ext").lowercase(Locale.US),
+                        vcodec = o.optString("vcodec"),
+                        acodec = o.optString("acodec"),
+                        height = heightValue,
+                        abr = abrValue,
+                        url = formatUrl
+                    )
+                )
+            }
+        }
 
-                val videoSuffix = v.format?.suffix ?: "mp4"
-                val audioSuffix = audio.format?.suffix ?: "m4a"
-                val outExt = if (videoSuffix == "mp4" && audioSuffix == "m4a") "mp4" else videoSuffix
+        val progressiveOptions = formats
+            .filter { it.isVideo && it.isAudio && it.ext in PROGRESSIVE_EXTS }
+            .distinctBy { "${it.height}|${it.ext}" }
+            .sortedByDescending { it.height }
+            .take(4)
+            .map { f ->
                 DownloadOption(
-                    id = "merged-${v.resolution}-$videoSuffix",
-                    label = "${v.resolution} • Video + Audio",
-                    formatLabel = outExt.uppercase(Locale.US),
-                    ext = outExt,
-                    mime = v.format?.mimeType ?: "video/mp4",
-                    kind = OptionKind.MERGED,
-                    videoUrl = v.content,
-                    audioUrl = audio.content
+                    id = "prog-${f.formatId}-${f.ext}",
+                    label = if (f.height > 0) "${f.height}p • With sound" else "With sound",
+                    formatLabel = f.ext.uppercase(Locale.US),
+                    ext = f.ext,
+                    mime = mimeForExt(f.ext),
+                    kind = OptionKind.PROGRESSIVE,
+                    videoUrl = f.url
                 )
             }
 
-        val audioOptions = audios
-            .sortedByDescending { it.averageBitrate }
-            .distinctBy { it.averageBitrate }
+        val bestM4aAudio = formats
+            .filter { !it.isVideo && it.isAudio && it.ext == "m4a" }
+            .maxByOrNull { it.abr }
+
+        val mergedOptions = if (bestM4aAudio != null) {
+            formats
+                .filter { it.isVideo && !it.isAudio && it.ext == "mp4" }
+                .distinctBy { it.height }
+                .sortedByDescending { it.height }
+                .take(6)
+                .map { v ->
+                    DownloadOption(
+                        id = "merged-${v.formatId}",
+                        label = "${v.height}p • Video + Audio",
+                        formatLabel = "MP4",
+                        ext = "mp4",
+                        mime = "video/mp4",
+                        kind = OptionKind.MERGED,
+                        videoUrl = v.url,
+                        audioUrl = bestM4aAudio.url
+                    )
+                }
+        } else {
+            emptyList()
+        }
+
+        val audioOptions = formats
+            .filter { !it.isVideo && it.isAudio && it.ext in AUDIO_EXTS }
+            .sortedByDescending { it.abr }
+            .distinctBy { "${it.ext}|${it.abr}" }
             .take(4)
             .map { a ->
-                val suffix = a.format?.suffix ?: "m4a"
                 DownloadOption(
-                    id = "audio-${a.averageBitrate}",
-                    label = "Audio • ${a.averageBitrate} kbps",
-                    formatLabel = suffix.uppercase(Locale.US),
-                    ext = suffix,
-                    mime = a.format?.mimeType ?: "audio/mp4",
+                    id = "audio-${a.formatId}-${a.ext}",
+                    label = if (a.abr > 0) "Audio • ${a.abr} kbps" else "Audio only",
+                    formatLabel = a.ext.uppercase(Locale.US),
+                    ext = a.ext,
+                    mime = mimeForExt(a.ext),
                     kind = OptionKind.AUDIO,
-                    videoUrl = a.content
+                    videoUrl = a.url
                 )
             }
 
-        val options = progressiveOptions + mergedOptions + audioOptions
+        var options = progressiveOptions + mergedOptions + audioOptions
+
+        if (options.isEmpty()) {
+            val directUrl = json.optString("url")
+            if (directUrl.isNotBlank() &&
+                !directUrl.substringBefore('?').lowercase(Locale.US).endsWith(".m3u8")
+            ) {
+                val ext = EXT_BY_SUFFIX.keys.firstOrNull { directUrl.lowercase(Locale.US).contains(".$it") }
+                    ?: "mp4"
+                options = listOf(
+                    DownloadOption(
+                        id = "direct-$ext",
+                        label = "Best available",
+                        formatLabel = ext.uppercase(Locale.US),
+                        ext = ext,
+                        mime = mimeForExt(ext),
+                        kind = if (mimeForExt(ext).startsWith("audio")) OptionKind.AUDIO else OptionKind.DIRECT,
+                        videoUrl = directUrl
+                    )
+                )
+            }
+        }
+
         if (options.isEmpty()) {
             throw IOException(
-                "YouTube returned no downloadable streams for this link. " +
-                    "It may be restricted or the extractor needs an update."
+                "yt-dlp found no downloadable formats for this link. " +
+                    "It may need a login, be premium-only, or be unavailable."
             )
         }
 
-        ResolvedMedia(
+        return ResolvedMedia(
             title = title,
             uploader = uploader,
             thumbUrl = thumb,
             durationText = durationText,
             viewsText = viewsText,
-            platformLabel = "YouTube",
-            sourceUrl = url,
+            platformLabel = UrlUtils.platformLabelFor(webpage),
+            sourceUrl = webpage,
             options = options
         )
     }
 
-    private fun resolutionValue(resolution: String): Int =
-        Regex("""(\d+)""").find(resolution)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    private fun parseItems(json: JSONObject): List<VideoCard> {
+        val items = json.optJSONArray("items") ?: return emptyList()
+        val cards = mutableListOf<VideoCard>()
+        for (i in 0 until items.length()) {
+            val o = items.optJSONObject(i) ?: continue
+            val title = o.optString("title")
+            val url = o.optString("webpage_url")
+            if (title.isBlank() || url.isBlank()) continue
+            val viewCount = if (o.has("view_count") && !o.isNull("view_count")) {
+                o.optLong("view_count")
+            } else {
+                0L
+            }
+            cards.add(
+                VideoCard(
+                    title = title,
+                    channel = o.optString("uploader").ifBlank { "YouTube" },
+                    viewsLine = Formatters.formatCount(viewCount),
+                    duration = Formatters.formatDuration(o.optLong("duration")),
+                    thumbUrl = o.optString("thumbnail"),
+                    url = url,
+                    viewCount = viewCount
+                )
+            )
+        }
+        return cards
+    }
+
+    private fun friendlyError(raw: String): String {
+        val message = raw.substringAfter("ERROR:").trim()
+        val text = message.ifBlank { raw.trim() }
+        return when {
+            text.contains("Private video") ->
+                "This video is private."
+
+            text.contains("Video unavailable") ->
+                "This video is unavailable (removed, region-locked, or age-restricted)."
+
+            text.contains("Unsupported URL") ->
+                "yt-dlp does not support this link. Make sure you copied the full video URL."
+
+            text.contains("Sign in to confirm") || text.contains("login", ignoreCase = true) ->
+                "This content needs a login/cookies and cannot be fetched anonymously."
+
+            text.contains("Join this channel") || text.contains("Premium") ->
+                "This content is for channel members / Premium subscribers only."
+
+            text.contains("bypassed using cookies") || text.contains("cookies", ignoreCase = true) ->
+                "This site requires browser cookies to download."
+
+            else -> text.take(320).ifBlank { "yt-dlp could not process this link." }
+        }
+    }
+
+    private val PROGRESSIVE_EXTS = setOf("mp4", "webm", "mkv", "mov", "3gp")
+    private val AUDIO_EXTS = setOf("m4a", "mp3", "opus", "aac", "webm", "ogg")
+
+    private val EXT_BY_SUFFIX = mapOf(
+        "mp4" to "video/mp4",
+        "webm" to "video/webm",
+        "mkv" to "video/x-matroska",
+        "mov" to "video/quick-time",
+        "3gp" to "video/3gpp",
+        "m4a" to "audio/mp4",
+        "mp3" to "audio/mpeg",
+        "opus" to "audio/opus",
+        "aac" to "audio/aac",
+        "ogg" to "audio/ogg"
+    )
+
+    private fun mimeForExt(ext: String): String = EXT_BY_SUFFIX[ext] ?: "video/mp4"
 }
 
 /**
- * Keyword search for YouTube using the public InnerTube search endpoint
- * (the same backend the YouTube web/app clients talk to). The JSON is walked
- * recursively so small schema changes do not break parsing.
+ * Real YouTube trending feed. Primary source is yt-dlp's trending page
+ * extractor; if that fails, fall back to the InnerTube `browse` endpoint
+ * (browseId FEtrending) — the same feed the YouTube apps show.
+ */
+object TrendingFetcher {
+    suspend fun fetchTrending(context: Context): List<VideoCard> {
+        try {
+            val cards = YtDlpEngine.trending(context)
+            if (cards.isNotEmpty()) return cards
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // Fall through to Innertube.
+        }
+        return InnertubeSearch.trending()
+    }
+}
+
+/**
+ * YouTube keyword search + trending via the public InnerTube endpoints
+ * (the backend the YouTube web/app clients talk to). Used as a fallback
+ * when yt-dlp search/trending fails. Responses are walked recursively so
+ * small schema changes do not break parsing.
  */
 object InnertubeSearch {
 
+    private const val API_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+    private const val CLIENT_VERSION = "2.20241220.00.00"
+
     suspend fun search(query: String): List<VideoCard> = withContext(Dispatchers.IO) {
+        val root = baseRequest().put("query", query)
+        val cards = post("search", root)
+        if (cards.isEmpty()) throw IOException("No results from YouTube search.")
+        cards
+    }
+
+    suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
+        val root = baseRequest().put("browseId", "FEtrending")
+        val cards = post("browse", root)
+        if (cards.isEmpty()) throw IOException("YouTube trending feed returned no videos.")
+        cards
+    }
+
+    private fun baseRequest(): JSONObject {
         val clientObj = JSONObject()
             .put("clientName", "WEB")
-            .put("clientVersion", "2.20241220.00.00")
+            .put("clientVersion", CLIENT_VERSION)
             .put("hl", "en")
             .put("gl", "US")
-        val root = JSONObject()
-            .put("context", JSONObject().put("client", clientObj))
-            .put("query", query)
+        return JSONObject().put("context", JSONObject().put("client", clientObj))
+    }
 
+    private fun post(endpoint: String, root: JSONObject): List<VideoCard> {
         val request = okhttp3.Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/search?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false")
+            .url("https://www.youtube.com/youtubei/v1/$endpoint?key=$API_KEY&prettyPrint=false")
             .header("Content-Type", "application/json")
             .header("User-Agent", HttpClients.USER_AGENT)
             .header("X-YouTube-Client-Name", "1")
-            .header("X-YouTube-Client-Version", "2.20241220.00.00")
+            .header("X-YouTube-Client-Version", CLIENT_VERSION)
             .post(root.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
         HttpClients.client.newCall(request).execute().use { resp ->
             val text = resp.body?.string()
-                ?: throw IOException("Empty response from YouTube search")
+                ?: throw IOException("Empty response from YouTube")
             if (!resp.isSuccessful) {
-                throw IOException("YouTube search failed (HTTP ${resp.code}). Please try again.")
+                throw IOException("YouTube request failed (HTTP ${resp.code}). Please try again.")
             }
             val json = JSONObject(text)
             val found = LinkedHashMap<String, VideoCard>()
@@ -292,7 +482,7 @@ object InnertubeSearch {
                     found[cardUrl] = card
                 }
             }
-            found.values.take(24).toList()
+            return found.values.take(24).toList()
         }
     }
 
@@ -344,8 +534,24 @@ object InnertubeSearch {
             viewsLine = viewsLine,
             duration = duration,
             thumbUrl = thumb,
-            url = "https://www.youtube.com/watch?v=$id"
+            url = "https://www.youtube.com/watch?v=$id",
+            viewCount = parseCountText(views)
         )
+    }
+
+    private fun parseCountText(text: String?): Long {
+        if (text.isNullOrBlank()) return 0L
+        val cleaned = text.replace(",", "")
+        val match = Regex("""([\d.]+)\s*([KMB])?""", RegexOption.IGNORE_CASE).find(cleaned)
+            ?: return 0L
+        val value = match.groupValues[1].toDoubleOrNull() ?: return 0L
+        val multiplier = when (match.groupValues[2].uppercase(Locale.US)) {
+            "K" -> 1_000.0
+            "M" -> 1_000_000.0
+            "B" -> 1_000_000_000.0
+            else -> 1.0
+        }
+        return (value * multiplier).toLong()
     }
 
     private fun extractRunText(obj: JSONObject?): String? {
@@ -362,19 +568,12 @@ object InnertubeSearch {
 }
 
 /**
- * Engine for non-YouTube links (Facebook, Instagram, TikTok, Twitter/X, …):
- *
- * 1. If the pasted link already points at a media file, download it directly.
- * 2. Otherwise fetch the page and look for embedded media URLs
- *    (`og:video`, JSON-LD `contentUrl`, provider JSON keys like TikTok's
- *    `playAddr` / Facebook's `hd_src_no_r_candidate`, plain `.mp4` URLs).
- * 3. If nothing is embedded, fall back to a Cobalt API instance
- *    (open-source, github.com/imputnet/cobalt). The hosted instance is
- *    bot-protected, so in "Me → Engine" you can point StreamDock at your
- *    own Cobalt instance and optionally add its API key.
- *
- * Some posts (private / login-walled) cannot be fetched by any public
- * extractor; those surface a clear error instead of failing silently.
+ * Fallback engine for links yt-dlp cannot handle (mostly direct-media or
+ * simple embed pages): fetch the page and look for embedded media URLs
+ * (`og:video`, JSON-LD `contentUrl`, provider JSON keys like TikTok's
+ * `playAddr` / Facebook's `hd_src_no_r_candidate`, plain `.mp4` URLs).
+ * If nothing is embedded, fall back to a user-configured Cobalt API
+ * instance (open-source, github.com/imputnet/cobalt) — see Me → Engine.
  */
 object GenericExtractor {
 
@@ -633,14 +832,33 @@ object CobaltClient {
     }
 }
 
-/** Routes a pasted link to the right engine. */
+/**
+ * Routes a pasted link to the right engine: yt-dlp first (1000+ sites),
+ * then the generic embedded-media/Cobalt fallback for anything yt-dlp
+ * cannot handle.
+ */
 object EngineResolver {
     suspend fun resolveLink(context: Context, rawUrl: String): ResolvedMedia {
         val url = UrlUtils.normalize(rawUrl)
-        return if (UrlUtils.isYouTubeUrl(url)) {
-            YouTubeEngine.resolve(url)
-        } else {
-            GenericExtractor.resolve(context, url)
+        if (UrlUtils.isYouTubeUrl(url)) {
+            return YtDlpEngine.resolve(context, url)
+        }
+        try {
+            return YtDlpEngine.resolve(context, url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            try {
+                return GenericExtractor.resolve(context, url)
+            } catch (e2: CancellationException) {
+                throw e2
+            } catch (e2: Throwable) {
+                throw IOException(
+                    e.message?.takeIf { it.isNotBlank() }
+                        ?: e2.message
+                        ?: "Could not extract this link."
+                )
+            }
         }
     }
 }

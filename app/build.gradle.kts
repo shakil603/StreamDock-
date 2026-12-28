@@ -1,9 +1,11 @@
+import com.chaquo.python.ChaquopyExtension
 import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.chaquo.python")
 }
 
 // Optional release signing: if a keystore.properties file exists in the project
@@ -27,6 +29,11 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+        // Python (Chaquopy) is built per-ABI at build time; arm64-v8a covers
+        // virtually every modern phone, x86_64 covers emulators.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     signingConfigs {
@@ -80,6 +87,18 @@ android {
     }
 }
 
+// Embedded CPython (Chaquopy) running yt-dlp. The pip package is installed
+// at build time, so the APK always ships a current yt-dlp. Our Python glue
+// lives in src/main/python/streamdock.py.
+configure<ChaquopyExtension> {
+    defaultConfig {
+        version = "3.11"
+        pip {
+            install("yt-dlp")
+        }
+    }
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.core:core-ktx:1.13.1")
@@ -96,12 +115,9 @@ dependencies {
     // HTTP client used by the extractors and the downloader.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // jsoup (pulled in by NewPipeExtractor) optionally uses RE2/J for regexes.
-    implementation("com.google.re2j:re2j:1.8")
-
-    // Open-source extraction engine (the same core used by NewPipe).
-    // Handles YouTube stream extraction: progressive, video-only and audio streams.
-    implementation("com.github.teamnewpipe:newpipeextractor:v0.26.1")
+    // Embedded Python runtime (added by the Chaquopy plugin as well;
+    // declared explicitly so the Chaquopy Java API is on the compile classpath).
+    implementation("com.chaquo.python:chaquopy:15.0.1")
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
