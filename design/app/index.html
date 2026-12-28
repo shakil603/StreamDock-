@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>StreamDock — SnapTube-style prototype</title>
+<link rel="stylesheet" href="style.css"/>
+</head>
+<body>
+<div class="phone">
+  <div class="statusbar">
+    <span>9:41</span>
+    <span class="dots"><i></i><i></i><i></i> &nbsp; 5G &nbsp; 🔋</span>
+  </div>
+
+  <div class="viewport" id="viewport">
+
+    <!-- ============ HOME / DISCOVER ============ -->
+    <section class="screen active" id="home">
+      <div class="head">
+        <div class="brand">StreamDock</div>
+        <div class="spacer"></div>
+        <div class="search" onclick="go('search')"><span class="mag">🔍</span> Search YouTube, Facebook…</div>
+        <button class="icon-btn" onclick="go('platforms')">🧩</button>
+      </div>
+      <div class="chips" id="homeChips">
+        <div class="chip active"><span class="dot" style="background:#FF0000"></span>YouTube</div>
+        <div class="chip"><span class="dot" style="background:#1877F2"></span>Facebook</div>
+        <div class="chip"><span class="dot" style="background:#E1306C"></span>Instagram</div>
+        <div class="chip"><span class="dot" style="background:#000"></span>TikTok</div>
+        <div class="chip"><span class="dot" style="background:#1DA1F2"></span>Twitter</div>
+        <div class="chip"><span class="dot" style="background:#FF8800"></span>Vimeo</div>
+        <div class="chip"><span class="dot" style="background:#FF5500"></span>SoundCloud</div>
+      </div>
+      <div class="sec"><h3>🔥 Recommended</h3><a onclick="go('trending')">See all</a></div>
+      <div class="grid" id="homeGrid"></div>
+      <div class="sec"><h3>Popular this week</h3></div>
+      <div class="list" id="homeList"></div>
+    </section>
+
+    <!-- ============ TRENDING ============ -->
+    <section class="screen" id="trending">
+      <div class="head"><div class="brand">Trending</div><div class="spacer"></div><div class="search" onclick="go('search')"><span class="mag">🔍</span> Search</div></div>
+      <div class="sec"><h3>⭐ Featured</h3></div>
+      <div class="grid" id="trendGrid"></div>
+      <div class="sec"><h3>Most downloaded</h3></div>
+      <div class="list" id="trendList"></div>
+    </section>
+
+    <!-- ============ SEARCH ============ -->
+    <section class="screen" id="search">
+      <div class="head">
+        <span class="back" onclick="back()">‹</span>
+        <div class="search" style="flex:1"><span class="mag">🔍</span> lofi hip hop radio</div>
+        <button class="icon-btn" onclick="toast('Searching…')">➤</button>
+      </div>
+      <div class="chips">
+        <div class="chip active">All</div><div class="chip">Video</div><div class="chip">Music</div><div class="chip">MP3</div><div class="chip">Live</div>
+      </div>
+      <div class="list" id="searchList"></div>
+    </section>
+
+    <!-- ============ VIDEO DETAIL ============ -->
+    <section class="screen" id="video">
+      <div class="head"><span class="back" onclick="back()">‹</span><div class="subhead">Video</div><div class="spacer"></div><button class="icon-btn" onclick="toast('Saved to Favorites')">☆</button></div>
+      <div class="detail-hero g1"><div class="big-play">▶</div></div>
+      <div class="detail-body">
+        <h2>Lo-Fi Beats · 24/7 Study & Chill Music Radio</h2>
+        <div class="ch">Chillhop Music · 2.1M views · 3 days ago</div>
+        <div class="fmt"><div class="f-l"><b>4K (2160p)</b><span>Recommended · 384 MB</span></div><button class="btn-grad" onclick="download('4K')">⬇ Download</button></div>
+        <div class="fmt"><div class="f-l"><b>1080p</b><span>143 MB</span></div><button class="btn-grad" onclick="download('1080p')">⬇ Download</button></div>
+        <div class="fmt"><div class="f-l"><b>720p</b><span>86 MB</span></div><button class="btn-grad" onclick="download('720p')">⬇ Download</button></div>
+        <div class="fmt"><div class="f-l"><b>480p</b><span>41 MB</span></div><button class="btn-grad" onclick="download('480p')">⬇ Download</button></div>
+        <div class="fmt"><div class="f-l"><b>MP3 · 320kbps</b><span>Audio only · 9 MB</span></div><button class="btn-grad" onclick="download('MP3')">⬇ Download</button></div>
+        <div style="display:flex;gap:10px;margin-top:8px">
+          <button class="btn-ghost" style="flex:1" onclick="toast('Added to batch')">＋ Batch</button>
+          <button class="btn-ghost" style="flex:1" onclick="toast('Link copied')">🔗 Share</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ DOWNLOAD MANAGER ============ -->
+    <section class="screen" id="downloads">
+      <div class="head"><div class="brand">Downloads</div><div class="spacer"></div><button class="icon-btn" onclick="toast('Resume all')">⤴</button></div>
+      <div class="sec"><h3>⬇ Downloading (2)</h3><a onclick="toast('Cleared')">Clear</a></div>
+      <div class="list" id="dlActive"></div>
+      <div class="sec"><h3>Completed</h3></div>
+      <div class="list" id="dlDone"></div>
+    </section>
+
+    <!-- ============ LIBRARY ============ -->
+    <section class="screen" id="library">
+      <div class="head"><div class="brand">My Files</div><div class="spacer"></div><button class="icon-btn" onclick="go('status')">📥</button></div>
+      <div class="tabs" id="libTabs">
+        <div class="tab active" onclick="setTab(this,'libTabs')">Video</div>
+        <div class="tab" onclick="setTab(this,'libTabs')">Audio</div>
+        <div class="tab" onclick="setTab(this,'libTabs')">History</div>
+      </div>
+      <div class="grid" id="libGrid"></div>
+    </section>
+
+    <!-- ============ MUSIC ============ -->
+    <section class="screen" id="music">
+      <div class="head"><div class="brand">Music</div><div class="spacer"></div><button class="icon-btn" onclick="toast('Shuffle on')">🔀</button></div>
+      <div class="sec"><h3>🎵 Downloaded Songs</h3></div>
+      <div class="list" id="musicList"></div>
+      <div style="height:76px"></div>
+      <div class="now-playing">
+        <div class="np-art g3">🎵</div>
+        <div class="np-tx"><b>Midnight City</b><span>M83 · Synthwave</span></div>
+        <div class="np-ctrl">⏸</div>
+      </div>
+    </section>
+
+    <!-- ============ PLATFORMS ============ -->
+    <section class="screen" id="platforms">
+      <div class="head"><span class="back" onclick="back()">‹</span><div class="subhead">Choose Platform</div></div>
+      <div class="tiles" id="platTiles"></div>
+    </section>
+
+    <!-- ============ SUBSCRIPTIONS ============ -->
+    <section class="screen" id="subs">
+      <div class="head"><span class="back" onclick="back()">‹</span><div class="subhead">Subscriptions</div></div>
+      <div class="list" id="subList"></div>
+    </section>
+
+    <!-- ============ FAVORITES ============ -->
+    <section class="screen" id="fav">
+      <div class="head"><span class="back" onclick="back()">‹</span><div class="subhead">Favorites</div></div>
+      <div class="grid" id="favGrid"></div>
+    </section>
+
+    <!-- ============ STATUS SAVER ============ -->
+    <section class="screen" id="status">
+      <div class="head"><span class="back" onclick="back()">‹</span><div class="subhead">Status Saver</div></div>
+      <div class="tabs"><div class="tab active">WhatsApp</div><div class="tab">Instagram</div></div>
+      <div class="sec"><h3>Recent statuses</h3><a onclick="toast('Saved all')">Save all</a></div>
+      <div class="grid" id="statusGrid"></div>
+    </section>
+
+    <!-- ============ PROFILE / ME ============ -->
+    <section class="screen" id="me">
+      <div class="profile-head">
+        <div class="avatar">S</div>
+        <h2>stream_user</h2>
+        <p>Free plan · Member since 2024</p>
+        <div class="stats"><div><b>128</b><span>Followers</span></div><div><b>54</b><span>Following</span></div><div><b>312</b><span>Downloads</span></div></div>
+      </div>
+      <div class="menu">
+        <div class="mi" onclick="go('library')"><span class="mi-ic">📁</span><span class="mi-tx">My Files</span><span class="mi-ar">›</span></div>
+        <div class="mi" onclick="go('fav')"><span class="mi-ic">⭐</span><span class="mi-tx">Favorites</span><span class="mi-ar">›</span></div>
+        <div class="mi" onclick="go('subs')"><span class="mi-ic">🔔</span><span class="mi-tx">Subscriptions</span><span class="mi-ar">›</span></div>
+        <div class="mi" onclick="go('status')"><span class="mi-ic">📥</span><span class="mi-tx">Status Saver</span><span class="mi-ar">›</span></div>
+        <div class="mi" onclick="go('music')"><span class="mi-ic">🎵</span><span class="mi-tx">Music Mode</span><span class="mi-ar">›</span></div>
+        <div class="mi" onclick="go('settings')"><span class="mi-ic">⚙️</span><span class="mi-tx">Settings</span><span class="mi-ar">›</span></div>
+      </div>
+    </section>
+
+    <!-- ============ SETTINGS ============ -->
+    <section class="screen" id="settings">
+      <div class="head"><span class="back" onclick="back()">‹</span><div class="subhead">Settings</div></div>
+      <div class="menu">
+        <div class="mi"><span class="mi-ic">🌙</span><span class="mi-tx">Dark Mode</span><span class="toggle on" onclick="toggleSw(this)"><i></i></span></div>
+        <div class="mi"><span class="mi-ic">🔔</span><span class="mi-tx">Notifications</span><span class="toggle on" onclick="toggleSw(this)"><i></i></span></div>
+        <div class="mi"><span class="mi-ic">⤓</span><span class="mi-tx">Auto-download</span><span class="toggle" onclick="toggleSw(this)"><i></i></span></div>
+        <div class="mi"><span class="mi-ic">📶</span><span class="mi-tx">Data Saver</span><span class="toggle" onclick="toggleSw(this)"><i></i></span></div>
+      </div>
+      <div class="menu">
+        <div class="mi"><span class="mi-ic">🎞</span><span class="mi-tx">Default Quality</span><span class="mi-ar">1080p ›</span></div>
+        <div class="mi"><span class="mi-ic">📂</span><span class="mi-tx">Download Folder</span><span class="mi-ar">/Movies ›</span></div>
+        <div class="mi"><span class="mi-ic">🌐</span><span class="mi-tx">Language</span><span class="mi-ar">English ›</span></div>
+      </div>
+      <div class="menu">
+        <div class="mi"><span class="mi-ic">❓</span><span class="mi-tx">Help & FAQ</span><span class="mi-ar">›</span></div>
+        <div class="mi"><span class="mi-ic">ℹ️</span><span class="mi-tx">About StreamDock</span><span class="mi-ar">v1.0.0 ›</span></div>
+      </div>
+      <div class="center-note">StreamDock — design prototype only.<br/>No backend / no real downloads.</div>
+    </section>
+
+  </div><!-- /viewport -->
+
+  <!-- bottom nav -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" data-target="home" onclick="navTo('home',this)"><span class="ni">🏠</span>Home</button>
+    <button class="nav-item" data-target="trending" onclick="navTo('trending',this)"><span class="ni">🔥</span>Trending</button>
+    <button class="nav-fab" onclick="go('downloads')">⬇</button>
+    <button class="nav-item" data-target="library" onclick="navTo('library',this)"><span class="ni">📚</span>Files</button>
+    <button class="nav-item" data-target="me" onclick="navTo('me',this)"><span class="ni">👤</span>Me</button>
+  </nav>
+
+  <div class="toast" id="toast"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
