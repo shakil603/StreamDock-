@@ -107,9 +107,13 @@ jobs:
           ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee /tmp/build-output.log
           BUILD_EXIT=${PIPESTATUS[0]}
           if [ "$BUILD_EXIT" -ne 0 ]; then
-            echo "===== Build failed - surfacing the first error lines as annotations ====="
-            grep -E "^e: |error:|FAILURE:|What went wrong|Could not|Execution failed|Unresolved reference|Compilation error" /tmp/build-output.log | head -40 | while IFS= read -r line; do
+            echo "===== Build failed - surfacing error lines as annotations ====="
+            grep -E "^e: |ERROR|error:|FAILURE:|What went wrong|Could not|Execution failed|Unresolved reference|Compilation error|Missing class|Caused by|R8:|warning: " /tmp/build-output.log | head -30 | while IFS= read -r line; do
               echo "::error::$line"
+            done || true
+            echo "===== Last lines of the build log ====="
+            tail -15 /tmp/build-output.log | while IFS= read -r line; do
+              echo "::error::LOG: $line"
             done || true
             exit "$BUILD_EXIT"
           fi
