@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#FF3D00">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>StreamDock — Download Videos</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="assets/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ======= TOP BAR (search) ======= -->
+  <header class="topbar" id="topbar">
+    <div class="search-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+      <input id="searchInput" type="search" placeholder="Search videos, creators or links" autocomplete="off" aria-label="Search videos">
+      <button id="searchClear" class="search-clear hidden" aria-label="Clear search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ======= MAIN ======= -->
+  <main id="main">
+
+    <!-- HOME -->
+    <section class="tab-page" id="page-home">
+      <div class="chips" id="platformChips" role="tablist" aria-label="Platforms"></div>
+
+      <div class="section-head">
+        <h2>Trending Now</h2>
+        <button class="see-all" id="seeAllBtn">See all
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+        </button>
+      </div>
+      <div class="grid" id="homeGrid"></div>
+      <div class="empty-state hidden" id="homeEmpty">
+        <div class="empty-icon">🔍</div>
+        <p class="empty-title">No videos found</p>
+        <p class="empty-sub">Try a different search or platform.</p>
+      </div>
+    </section>
+
+    <!-- TRENDING -->
+    <section class="tab-page hidden" id="page-trending">
+      <div class="page-title-row">
+        <h2>Trending</h2>
+        <span class="page-sub" id="trendingCount"></span>
+      </div>
+      <div class="chips chips-small" id="trendingChips"></div>
+      <div class="list" id="trendingList"></div>
+      <div class="empty-state hidden" id="trendingEmpty">
+        <div class="empty-icon">📈</div>
+        <p class="empty-title">Nothing trending here</p>
+        <p class="empty-sub">Try another platform.</p>
+      </div>
+    </section>
+
+    <!-- LIBRARY -->
+    <section class="tab-page hidden" id="page-library">
+      <div class="page-title-row">
+        <h2>Library</h2>
+        <span class="page-sub" id="librarySize"></span>
+      </div>
+      <div class="storage-card" id="storageCard">
+        <div class="storage-row">
+          <span class="storage-label">Storage used</span>
+          <span class="storage-value" id="storageValue">0 MB</span>
+        </div>
+        <div class="storage-bar"><div class="storage-fill" id="storageFill"></div></div>
+        <p class="storage-note">Downloads are saved on this device.</p>
+      </div>
+      <div class="list" id="libraryList"></div>
+      <div class="empty-state hidden" id="libraryEmpty">
+        <div class="empty-icon">📥</div>
+        <p class="empty-title">No downloads yet</p>
+        <p class="empty-sub">Tap the download button on any video, or paste a link with the big button below.</p>
+      </div>
+    </section>
+
+    <!-- ME -->
+    <section class="tab-page hidden" id="page-me">
+      <div class="profile-card">
+        <div class="avatar" id="avatar">S</div>
+        <div class="profile-info">
+          <p class="profile-name">StreamDock User</p>
+          <p class="profile-sub">Free plan</p>
+        </div>
+      </div>
+
+      <div class="stats-row">
+        <div class="stat"><span class="stat-num" id="statDownloads">0</span><span class="stat-label">Downloads</span></div>
+        <div class="stat"><span class="stat-num" id="statSize">0 MB</span><span class="stat-label">Saved</span></div>
+        <div class="stat"><span class="stat-num" id="statPlatforms">0</span><span class="stat-label">Platforms</span></div>
+      </div>
+
+      <h3 class="settings-title">Settings</h3>
+      <div class="settings-list">
+        <label class="setting-row">
+          <span class="setting-icon">🌙</span>
+          <span class="setting-text">Dark mode</span>
+          <span class="switch"><input type="checkbox" id="darkModeToggle"><span class="slider"></span></span>
+        </label>
+        <div class="setting-row">
+          <span class="setting-icon">🎞️</span>
+          <span class="setting-text">Download quality</span>
+          <select id="qualitySelect" class="quality-select">
+            <option value="1080p">1080p HD</option>
+            <option value="720p" selected>720p</option>
+            <option value="480p">480p</option>
+            <option value="360p">360p</option>
+          </select>
+        </div>
+        <button class="setting-row danger" id="clearCacheBtn">
+          <span class="setting-icon">🗑️</span>
+          <span class="setting-text">Clear all downloads</span>
+        </button>
+      </div>
+
+      <h3 class="settings-title">About</h3>
+      <div class="about-card">
+        <p><strong>StreamDock</strong> v1.0.0</p>
+        <p class="about-note">Save videos from YouTube, Facebook, Instagram, TikTok and Twitter to watch offline. This is a demo build — downloads are simulated locally and no real video files are fetched.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- ======= BOTTOM NAV ======= -->
+  <nav class="bottom-nav" aria-label="Main navigation">
+    <button class="nav-item active" data-tab="home">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-4v-6H10v6H6v-9H3z"/></svg>
+      <span>Home</span>
+    </button>
+    <button class="nav-item" data-tab="trending">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
+      <span>Trending</span>
+    </button>
+    <button class="fab" id="fabBtn" aria-label="Download from link">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/></svg>
+    </button>
+    <button class="nav-item" data-tab="library">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5h18v3H3zM3 10h18v9H3z" opacity=".9"/><path d="M3 5h18v3H3z" fill="currentColor"/></svg>
+      <span>Library</span>
+    </button>
+    <button class="nav-item" data-tab="me">
+      <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5z"/></svg>
+      <span>Me</span>
+    </button>
+  </nav>
+
+  <!-- ======= PASTE LINK SHEET ======= -->
+  <div class="sheet-backdrop hidden" id="sheetBackdrop">
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Download from link">
+      <div class="sheet-handle"></div>
+      <h3 class="sheet-title">Download from link</h3>
+      <p class="sheet-sub">Paste a YouTube, Facebook, Instagram, TikTok or Twitter link.</p>
+      <div class="link-row">
+        <svg class="link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a5 5 0 007.07 0l3-3a5 5 0 00-7.07-7.07l-1.5 1.5"/><path d="M14 10a5 5 0 00-7.07 0l-3 3a5 5 0 007.07 7.07l1.5-1.5"/></svg>
+        <input id="linkInput" type="url" placeholder="https://…" autocomplete="off">
+      </div>
+      <p class="link-error hidden" id="linkError">Please paste a valid link from a supported platform.</p>
+      <div class="sheet-actions">
+        <button class="btn btn-ghost" id="sheetCancel">Cancel</button>
+        <button class="btn btn-primary" id="sheetDownload">Download</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======= TOASTS ======= -->
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
