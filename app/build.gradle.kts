@@ -75,6 +75,8 @@ android {
     packaging {
         resources.excludes.add("/META-INF/{AL2.0,LGPL2.1}")
         resources.excludes.add("/META-INF/DEPENDENCIES")
+        // Rhino ships a JVM ScriptEngineFactory service that cannot work on Android.
+        resources.excludes.add("/META-INF/services/javax.script.ScriptEngineFactory")
     }
 }
 
@@ -93,6 +95,9 @@ dependencies {
 
     // HTTP client used by the extractors and the downloader.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // jsoup (pulled in by NewPipeExtractor) optionally uses RE2/J for regexes.
+    implementation("com.google.re2j:re2j:1.8")
 
     // Open-source extraction engine (the same core used by NewPipe).
     // Handles YouTube stream extraction: progressive, video-only and audio streams.
