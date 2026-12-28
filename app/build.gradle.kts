@@ -115,9 +115,6 @@ dependencies {
     // HTTP client used by the extractors and the downloader.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Embedded Python runtime (added by the Chaquopy plugin as well;
-    // declared explicitly so the Chaquopy Java API is on the compile classpath).
-    implementation("com.chaquo.python:chaquopy:15.0.1")
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
