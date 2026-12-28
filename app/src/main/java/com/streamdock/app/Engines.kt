@@ -480,31 +480,35 @@ object NewPipeYouTubeEngine {
 
         val progressiveOptions = info.videoStreams
             .filter { !it.isVideoOnly && it.isUrl }
-            .filter { it.format.suffix in setOf("mp4", "webm", "3gp") }
-            .distinctBy { "${it.height}-${it.format.suffix}" }
+            .filter {
+                val suf = it.format?.suffix
+                suf != null && suf in setOf("mp4", "webm", "3gp")
+            }
+            .distinctBy { "${it.height}-${it.format?.suffix}" }
             .sortedByDescending { it.height }
             .take(4)
             .mapNotNull { v ->
+                val fmt = v.format ?: return@mapNotNull null
                 val u = v.content?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
                 DownloadOption(
-                    id = "np-prog-${v.itag}-${v.format.suffix}",
+                    id = "np-prog-${v.itag}-${fmt.suffix}",
                     label = if (v.height > 0) "${v.height}p • With sound" else v.resolution.ifBlank { "With sound" },
-                    formatLabel = v.format.suffix.uppercase(Locale.US),
-                    ext = v.format.suffix,
-                    mime = v.format.mimeType,
+                    formatLabel = fmt.suffix.uppercase(Locale.US),
+                    ext = fmt.suffix,
+                    mime = fmt.mimeType,
                     kind = OptionKind.PROGRESSIVE,
                     videoUrl = u
                 )
             }
 
         val bestM4a = info.audioStreams
-            .filter { it.isUrl && it.format.suffix == "m4a" }
+            .filter { it.isUrl && it.format?.suffix == "m4a" }
             .maxByOrNull { it.averageBitrate }
         val mergedOptions = if (bestM4a != null) {
             val audioUrl = bestM4a.content?.takeIf { it.startsWith("http") }
             if (audioUrl != null) {
                 info.videoOnlyStreams
-                    .filter { it.isUrl && it.format.suffix == "mp4" }
+                    .filter { it.isUrl && it.format?.suffix == "mp4" }
                     .distinctBy { it.height }
                     .sortedByDescending { it.height }
                     .take(6)
@@ -529,18 +533,22 @@ object NewPipeYouTubeEngine {
         }
 
         val audioOptions = info.audioStreams
-            .filter { it.isUrl && it.format.suffix in setOf("m4a", "mp3", "opus", "webm", "ogg") }
+            .filter {
+                val suf = it.format?.suffix
+                suf != null && suf in setOf("m4a", "mp3", "opus", "webm", "ogg")
+            }
             .sortedByDescending { it.averageBitrate }
-            .distinctBy { "${it.format.suffix}|${it.averageBitrate}" }
+            .distinctBy { "${it.format?.suffix}|${it.averageBitrate}" }
             .take(4)
             .mapNotNull { a ->
+                val fmt = a.format ?: return@mapNotNull null
                 val u = a.content?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
                 DownloadOption(
-                    id = "np-audio-${a.itag}-${a.format.suffix}",
+                    id = "np-audio-${a.itag}-${fmt.suffix}",
                     label = if (a.averageBitrate > 0) "Audio • ${a.averageBitrate} kbps" else "Audio only",
-                    formatLabel = a.format.suffix.uppercase(Locale.US),
-                    ext = a.format.suffix,
-                    mime = a.format.mimeType,
+                    formatLabel = fmt.suffix.uppercase(Locale.US),
+                    ext = fmt.suffix,
+                    mime = fmt.mimeType,
                     kind = OptionKind.AUDIO,
                     videoUrl = u
                 )
