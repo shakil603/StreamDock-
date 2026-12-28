@@ -54,8 +54,6 @@ function row(v, i){
 }
 
 function render(){
-  $("#homeGrid").innerHTML = videos.slice(0,4).map(vcard).join("");
-  $("#homeList").innerHTML = videos.slice(4).map(row).join("");
   $("#trendGrid").innerHTML = videos.map(vcard).join("");
   $("#trendList").innerHTML = videos.slice(0,3).map(row).join("");
   $("#searchList").innerHTML = videos.map(row).join("");
@@ -92,6 +90,7 @@ function render(){
 /* ---- navigation ---- */
 const stack = [];
 function show(id){
+  document.body.classList.toggle("reference-home-active", id === "home");
   $$(".screen").forEach(s=>s.classList.remove("active"));
   const el = document.getElementById(id);
   el.classList.add("active");
@@ -125,3 +124,4 @@ $("#homeChips") && $("#homeChips").addEventListener("click", e=>{
 });
 
 render();
+show("home");

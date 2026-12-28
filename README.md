@@ -5,9 +5,11 @@ A **SnapTube-style** video-downloader app UI. This repository currently holds th
 
 ## What's inside
 
-- `design/app/index.html` — standalone interactive **HTML prototype** with CSS and
-  JavaScript embedded directly in the file. Open it directly in a browser; no
-  additional CSS or JS files are required. You can also serve the folder:
+- `design/app/index.html` — standalone interactive **HTML prototype** with CSS,
+  JavaScript and the exact Home reference image embedded directly in the file.
+  The Home screen uses transparent click areas for navigation and downloads;
+  the other feature screens remain available. Open it directly in a browser; no
+  additional CSS, JS or image files are required. You can also serve the folder:
 
   ```bash
   cd design/app

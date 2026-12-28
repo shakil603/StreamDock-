@@ -181,3 +181,66 @@ body{
 .pad{padding:0 14px}
 .muted{color:var(--muted)}
 .center-note{text-align:center;color:var(--muted);font-size:13px;padding:40px 24px}
+
+/* ===== Exact Home reference (img01_home.png) ===== */
+body{background:#fff}
+.phone{max-width:720px;height:100dvh;max-height:none;border:0;border-radius:0;box-shadow:none}
+@media(min-width:480px){
+  body{padding:0;align-items:stretch}
+  .phone{height:100dvh;border:0;border-radius:0;box-shadow:none}
+}
+body.reference-home-active > .phone > .statusbar,
+body.reference-home-active > .phone > .bottom-nav{display:none}
+.reference-home{background:#fff;overflow:hidden}
+.reference-home.active{display:flex;align-items:center;justify-content:center}
+.reference-frame{
+  position:relative;
+  width:100%;
+  max-width:56.25dvh;
+  aspect-ratio:720 / 1280;
+  max-height:100%;
+  flex:0 1 auto;
+}
+.reference-image{
+  display:block;
+  width:100%;
+  height:100%;
+  object-fit:fill;
+  user-select:none;
+  pointer-events:none;
+}
+.reference-hotspots{position:absolute;inset:0}
+.reference-hotspot{
+  position:absolute;
+  display:block;
+  margin:0;
+  padding:0;
+  border:0;
+  background:transparent;
+  cursor:pointer;
+  outline:none;
+  -webkit-tap-highlight-color:transparent;
+}
+.ref-search-hit{left:3.33%;top:5.31%;width:93.34%;height:6.1%}
+.ref-chip-youtube{left:3.33%;top:12.97%;width:18.89%;height:5.4%}
+.ref-chip-facebook{left:23.33%;top:12.97%;width:20.28%;height:5.4%}
+.ref-chip-instagram{left:44.58%;top:12.97%;width:19.97%;height:5.4%}
+.ref-chip-tiktok{left:65.56%;top:12.97%;width:17.22%;height:5.4%}
+.ref-chip-twitter{left:83.89%;top:12.97%;width:16.11%;height:5.4%}
+.ref-see-all-hit{left:81.5%;top:20.3%;width:16%;height:4.5%}
+.ref-card-1,.ref-card-3,.ref-card-5{left:3.33%;width:45%}
+.ref-card-2,.ref-card-4,.ref-card-6{left:51.11%;width:45%}
+.ref-card-1,.ref-card-2{top:24.22%;height:23.44%}
+.ref-card-3,.ref-card-4{top:48.28%;height:23.44%}
+.ref-card-5,.ref-card-6{top:72.34%;height:17.35%}
+.ref-download-hit{width:8%;height:5.5%;z-index:2}
+.ref-dl-1,.ref-dl-3,.ref-dl-5{left:39.5%}
+.ref-dl-2,.ref-dl-4,.ref-dl-6{left:87.5%}
+.ref-dl-1,.ref-dl-2{top:41.8%}
+.ref-dl-3,.ref-dl-4{top:66.1%}
+.ref-dl-5,.ref-dl-6{top:83.8%}
+.ref-nav-home{left:5%;top:90.6%;width:12%;height:7.5%;z-index:3}
+.ref-nav-trending{left:22%;top:90.6%;width:14%;height:7.5%;z-index:3}
+.ref-nav-download{left:42%;top:89.8%;width:16%;height:8.5%;z-index:3}
+.ref-nav-library{left:64%;top:90.6%;width:14%;height:7.5%;z-index:3}
+.ref-nav-me{left:83%;top:90.6%;width:14%;height:7.5%;z-index:3}
