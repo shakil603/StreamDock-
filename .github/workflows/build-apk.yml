@@ -159,6 +159,31 @@ jobs:
             exit "$BUILD_EXIT"
           fi
 
+      # Regression guard for the Android < 13 (API 33) extraction crash:
+      # NewPipeExtractor calls URLDecoder.decode(String, Charset), which
+      # only the desugar_jdk_libs_nio artifact backports. If the plain
+      # artifact (or no desugaring) is used, the calls stay as direct
+      # java.net.URLDecoder references and every YouTube link throws
+      # NoSuchMethodError on API 26-32. Fail the build instead of
+      # shipping that APK: the desugared class must be in the dex.
+      - name: Verify URLDecoder desugaring for API < 33
+        run: |
+          set -e
+          if grep -q 'com.android.tools:desugar_jdk_libs:' app/build.gradle.kts; then
+            echo "::error::Plain desugar_jdk_libs is configured; NewPipeExtractor needs desugar_jdk_libs_nio for minSdk < 33 (URLDecoder.decode(String, Charset) is API 33+)."
+            exit 1
+          fi
+          APK=app/build/outputs/apk/release/app-release.apk
+          rm -rf /tmp/apk-dex && mkdir -p /tmp/apk-dex
+          unzip -q -o "$APK" 'classes*.dex' -d /tmp/apk-dex
+          ls -l /tmp/apk-dex
+          if grep -a -F -q 'j$/net/URLDecoder' /tmp/apk-dex/classes*.dex; then
+            echo "OK: desugared j\$/net/URLDecoder present in APK dex (API < 33 safe)."
+          else
+            echo "::error::Desugared j\$/net/URLDecoder NOT found in APK dex - URLDecoder.decode(String, Charset) calls would crash with NoSuchMethodError on Android < 13. Check the desugar_jdk_libs_nio artifact in app/build.gradle.kts."
+            exit 1
+          fi
+
       - name: Upload build log (on failure)
         if: failure()
         uses: actions/upload-artifact@v4

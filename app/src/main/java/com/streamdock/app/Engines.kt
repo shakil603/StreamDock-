@@ -823,6 +823,17 @@ object NewPipeYouTubeEngine {
                 raw.contains("captcha", ignoreCase = true) ->
                 "YouTube is blocking this request (bot check). Try again in a moment."
 
+            // A missing platform method inside the extractor (e.g. the
+            // API-33-only URLDecoder.decode(String, Charset) on older
+            // Android, seen as NoSuchMethodError on API 28). Desugaring
+            // should prevent this; if it ever happens again, say so
+            // plainly instead of showing the raw linkage error.
+            t is LinkageError ||
+                raw.contains("No static method", ignoreCase = true) ||
+                raw.contains("NoSuchMethodError") ->
+                "This Android version can't run the YouTube extractor in this build " +
+                    "(missing system method). Please update StreamDock and try again."
+
             else -> raw.take(280).ifBlank { "NewPipeExtractor could not process this link." }
         }
     }

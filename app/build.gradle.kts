@@ -27,8 +27,8 @@ android {
         applicationId = "com.streamdock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.2"
+        versionCode = 5
+        versionName = "1.1.3"
         // Python (Chaquopy) is built per-ABI at build time; arm64-v8a covers
         // virtually every modern phone, x86_64 covers emulators.
         ndk {
@@ -68,7 +68,15 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-        // NewPipeExtractor needs core library desugaring on minSdk < 33.
+        // NewPipeExtractor needs core library desugaring on minSdk < 33:
+        // it calls URLDecoder.decode(String, Charset) /
+        // URLEncoder.encode(String, Charset) (Java 10), which only exist
+        // on Android from API 33. On older devices (e.g. Android 9,
+        // API 28) an un-desugared call throws NoSuchMethodError inside
+        // the extractor and every YouTube link fails to resolve.
+        // The plain desugar_jdk_libs artifact does NOT backport those
+        // overloads; the _nio artifact below is the one the
+        // NewPipeExtractor README (and the NewPipe app) require here.
         isCoreLibraryDesugaringEnabled = true
     }
     kotlinOptions {
@@ -122,7 +130,13 @@ dependencies {
     implementation("com.google.re2j:re2j:1.8")
 
 
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // _nio (not plain desugar_jdk_libs): backports the java.nio /
+    // Charset-based APIs NewPipeExtractor uses on API < 33 (see the
+    // compileOptions note above). 2.1.5 is the newest 2.1.x and is
+    // compatible with AGP 8.7.3 / compileSdk 35 (2.2.x needs newer).
+    // CI verifies the built APK's dex actually contains the desugared
+    // URLDecoder so this regression cannot silently ship again.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
