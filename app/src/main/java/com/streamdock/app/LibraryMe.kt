@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -250,6 +251,15 @@ fun MeScreen(
     onOpenUrl: (String) -> Unit
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val appVersion = remember {
+        runCatching {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0)
+                .versionName
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: "1.1.1"
+    }
 
     Column(
         Modifier
@@ -277,7 +287,7 @@ fun MeScreen(
                 Text("StreamDock", color = SDColors.Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "v1.1.0 • Android video & audio downloader",
+                    "v$appVersion • Android video & audio downloader",
                     color = SDColors.GrayText,
                     fontSize = 13.sp
                 )

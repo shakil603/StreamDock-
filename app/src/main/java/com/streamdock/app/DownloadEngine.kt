@@ -33,6 +33,22 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.util.Locale
+
+/**
+ * Shared cancellation state. The UI flips [cancelRequested] directly
+ * (and aborts the in-flight HTTP call) so cancelling works even when the
+ * app is in the background, where starting a foreground service just to
+ * deliver a "cancel" intent can be rejected on Android 12+.
+ */
+object DownloadControl {
+
+    @Volatile
+    var cancelRequested: Boolean = false
+
+    @Volatile
+    var activeCall: okhttp3.Call? = null
+}
 
 /**
  * Central state for downloads: the live download (observed by Compose) and
@@ -77,15 +93,27 @@ object DownloadRepository {
     }
 
     fun cancel(context: Context) {
+        // Direct flag + in-flight call abort: stops the download even
+        // when the app is backgrounded. The service intent below is only
+        // a best-effort wake-up so queued items are discarded promptly.
+        DownloadControl.cancelRequested = true
+        try {
+            DownloadControl.activeCall?.cancel()
+        } catch (e: Exception) {
+            // Call already finished; the read-loop flag check stops it.
+        }
         val intent = Intent(context, DownloadService::class.java).apply {
             action = DownloadService.ACTION_CANCEL
         }
         try {
             ContextCompat.startForegroundService(context, intent)
         } catch (e: Exception) {
-            // Service already gone: nothing running to cancel.
+            // Service already gone (or background start not allowed):
+            // the flag above still stops the download loop.
         }
     }
+
+    fun isCancelRequested(): Boolean = DownloadControl.cancelRequested
 
     fun addLibrary(context: Context, item: LibraryItem) {
         val updated = (listOf(item) + _library.value).take(200)
@@ -129,7 +157,10 @@ object DownloadRepository {
                     )
                 )
             }
-            _library.value = items.sortedByDescending { it.dateAddedMs }
+            _library.value = items
+                .filter { it.uri.isNotBlank() }
+                .distinctBy { it.uri }
+                .sortedByDescending { it.dateAddedMs }
         } catch (e: Exception) {
             // Corrupted prefs: start with an empty library rather than crash.
             _library.value = emptyList()
@@ -174,8 +205,14 @@ class DownloadService : Service() {
     private val queue = ArrayDeque<DownloadRequestData>()
     private var processing = false
 
-    @Volatile
-    private var cancelRequested = false
+    // Cancellation lives in DownloadControl so the UI can set it directly,
+    // even from the background. This delegate keeps the call sites below
+    // reading naturally.
+    private var cancelRequested: Boolean
+        get() = DownloadControl.cancelRequested
+        set(value) {
+            DownloadControl.cancelRequested = value
+        }
 
     private lateinit var notificationManager: NotificationManager
     private var foregroundStarted = false
@@ -293,6 +330,10 @@ class DownloadService : Service() {
     }
 
     private fun runOne(request: DownloadRequestData) {
+        // Consume any stale cancel request (e.g. pressed for the previous
+        // download) so this download does not cancel itself instantly.
+        // A cancel pressed later still works: it also aborts the HTTP call.
+        cancelRequested = false
         val isAudio = request.kind == OptionKind.AUDIO || request.mime.startsWith("audio/")
         val displayName = Formatters.sanitizeFileName(request.title, request.ext)
         val saveDirLabel = if (isAudio) "Music/StreamDock" else "Movies/StreamDock"
@@ -322,7 +363,8 @@ class DownloadService : Service() {
                     totalBytes = total,
                     speedBytesPerSec = speed,
                     message = message,
-                    displayName = displayName
+                    displayName = displayName,
+                    sourceUrl = request.referer ?: ""
                 )
             )
             val now = System.currentTimeMillis()
@@ -357,6 +399,12 @@ class DownloadService : Service() {
             sizeBytes: Long,
             note: String
         ) {
+            if (state == DlState.DONE) {
+                DiagnosticLog.log(
+                    "download",
+                    "Saved (${Formatters.formatBytes(sizeBytes)}): ${request.title.take(60)}"
+                )
+            }
             DownloadRepository.setActive(
                 ActiveDownload(
                     title = request.title,
@@ -367,7 +415,8 @@ class DownloadService : Service() {
                     message = message,
                     savedUri = uri?.toString(),
                     savedMime = request.mime,
-                    displayName = displayName
+                    displayName = displayName,
+                    sourceUrl = request.referer ?: ""
                 )
             )
             if (state == DlState.DONE && uri != null) {
@@ -398,7 +447,12 @@ class DownloadService : Service() {
         }
 
         DownloadRepository.setActive(
-            ActiveDownload(title = request.title, displayName = displayName, message = "Downloading…")
+            ActiveDownload(
+                title = request.title,
+                displayName = displayName,
+                message = "Downloading…",
+                sourceUrl = request.referer ?: ""
+            )
         )
 
         try {
@@ -437,9 +491,11 @@ class DownloadService : Service() {
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
+            DiagnosticLog.log("download", "Cancelled: ${request.title.take(60)}")
             finishWith(DlState.CANCELLED, "Download cancelled", null, 0L, "")
         } catch (e: Exception) {
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
+            DiagnosticLog.error("download failed", e)
             finishWith(
                 DlState.FAILED,
                 e.message ?: "Download failed. The link may have expired - try resolving it again.",
@@ -461,7 +517,9 @@ class DownloadService : Service() {
         val tmpDir = File(cacheDir, "dl_tmp").apply { mkdirs() }
         val videoTmp = File(tmpDir, "video_$stamp.${request.ext}")
         val audioTmp = File(tmpDir, "audio_$stamp.m4a")
-        val mergedTmp = File(tmpDir, "merged_$stamp.mp4")
+        // MP4+M4A merges to MP4; WebM+Opus merges to WebM (Android 10+).
+        val mergedExt = if (request.ext.equals("webm", ignoreCase = true)) "webm" else "mp4"
+        val mergedTmp = File(tmpDir, "merged_$stamp.$mergedExt")
         var createdUri: Uri? = null
 
         try {
@@ -489,14 +547,22 @@ class DownloadService : Service() {
                     state = DlState.MERGING,
                     progress = 0.95f,
                     message = "Merging audio + video…",
-                    displayName = displayName
+                    displayName = displayName,
+                    sourceUrl = request.referer ?: ""
                 )
             )
 
             if (cancelRequested) {
                 throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
             }
-            if (!TrackMuxer.merge(videoTmp, audioTmp, mergedTmp)) {
+            if (!TrackMuxer.merge(
+                    videoTmp,
+                    audioTmp,
+                    mergedTmp,
+                    webmOutput = mergedExt == "webm",
+                    isCancelled = { cancelRequested }
+                )
+            ) {
                 throw IOException(
                     "Audio and video could not be merged on this device. " +
                         "Choose a progressive or audio-only option instead."
@@ -505,7 +571,7 @@ class DownloadService : Service() {
             val created = MediaSaver.create(
                 this,
                 displayName,
-                "video/mp4",
+                request.mime.takeIf { it.startsWith("video/") } ?: "video/mp4",
                 false
             ) ?: throw IOException("Could not create the destination file")
             createdUri = created.uri
@@ -543,9 +609,21 @@ class DownloadService : Service() {
             .header("User-Agent", HttpClients.USER_AGENT)
         referer?.let { builder.header("Referer", it) }
 
-        HttpClients.downloadClient.newCall(builder.build()).execute().use { resp ->
+        val call = HttpClients.downloadClient.newCall(builder.build())
+        DownloadControl.activeCall = call
+        try {
+        call.execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("Server returned HTTP ${resp.code}")
+            }
+            // An expired signed URL often returns an HTML error page with
+            // HTTP 200; never save that as if it were the media file.
+            val contentType = resp.header("Content-Type")?.lowercase(Locale.US) ?: ""
+            if (contentType.startsWith("text/html")) {
+                throw IOException(
+                    "The server sent a webpage instead of the media file. " +
+                        "The link may have expired - resolve it again and retry."
+                )
             }
             val body = resp.body ?: throw IOException("Empty response from the server")
             val total = body.contentLength()
@@ -585,6 +663,11 @@ class DownloadService : Service() {
             }
             onProgress(downloaded, total, speed)
             return downloaded
+        }
+        } finally {
+            if (DownloadControl.activeCall === call) {
+                DownloadControl.activeCall = null
+            }
         }
     }
 
@@ -692,8 +775,16 @@ object MediaSaver {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
         val uri = try {
-            context.contentResolver.insert(collection, values) ?: return null
+            context.contentResolver.insert(collection, values)
         } catch (e: Exception) {
+            DiagnosticLog.error("media save", e)
+            null
+        }
+        if (uri == null) {
+            DiagnosticLog.log(
+                "media save",
+                "Could not create media entry for $displayName ($mime)"
+            )
             return null
         }
         val stream = try {
@@ -767,7 +858,13 @@ object MediaSaver {
  */
 object TrackMuxer {
 
-    fun merge(videoFile: File, audioFile: File, outputFile: File): Boolean {
+    fun merge(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        webmOutput: Boolean = false,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
         var muxer: MediaMuxer? = null
@@ -782,7 +879,12 @@ object TrackMuxer {
             val audioTrack = findTrack(audioExtractor, wantVideo = false)
             if (videoTrack < 0 || audioTrack < 0) return false
 
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val muxerFormat = if (webmOutput && Build.VERSION.SDK_INT >= 29) {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+            } else {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            }
+            muxer = MediaMuxer(outputFile.absolutePath, muxerFormat)
             val videoOutTrack = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
             val audioOutTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrack))
             muxer.start()
@@ -796,7 +898,19 @@ object TrackMuxer {
             var audioDone = false
             var wroteBytes = 0L
 
+            // Per-track timestamp normalisation: MediaMuxer throws if a
+            // track's timestamps go backwards or start below zero, which
+            // happens with some DASH audio (AAC priming/edit-list offsets).
+            // Rebase each track to 0 and clamp to the last written value.
+            var videoBaseUs = -1L
+            var audioBaseUs = -1L
+            var lastVideoUs = 0L
+            var lastAudioUs = 0L
+
             while (!videoDone || !audioDone) {
+                if (isCancelled()) {
+                    throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
+                }
                 if (!videoDone) {
                     if (videoExtractor.sampleTrackIndex < 0) {
                         videoDone = true
@@ -808,7 +922,13 @@ object TrackMuxer {
                         } else {
                             info.offset = 0
                             info.size = size
-                            info.presentationTimeUs = videoExtractor.sampleTime
+                            val rawVideoUs =
+                                videoExtractor.sampleTime.coerceAtLeast(0L)
+                            if (videoBaseUs < 0L) videoBaseUs = rawVideoUs
+                            var videoUs = rawVideoUs - videoBaseUs
+                            if (videoUs < lastVideoUs) videoUs = lastVideoUs
+                            lastVideoUs = videoUs
+                            info.presentationTimeUs = videoUs
                             info.flags =
                                 if ((videoExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                                     MediaCodec.BUFFER_FLAG_KEY_FRAME
@@ -832,7 +952,13 @@ object TrackMuxer {
                         } else {
                             info.offset = 0
                             info.size = size
-                            info.presentationTimeUs = audioExtractor.sampleTime
+                            val rawAudioUs =
+                                audioExtractor.sampleTime.coerceAtLeast(0L)
+                            if (audioBaseUs < 0L) audioBaseUs = rawAudioUs
+                            var audioUs = rawAudioUs - audioBaseUs
+                            if (audioUs < lastAudioUs) audioUs = lastAudioUs
+                            lastAudioUs = audioUs
+                            info.presentationTimeUs = audioUs
                             info.flags = 0
                             muxer.writeSampleData(audioOutTrack, buffer, info)
                             wroteBytes += size
@@ -844,7 +970,10 @@ object TrackMuxer {
 
             muxer.stop()
             success = wroteBytes > 0L
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
         } catch (e: Exception) {
+            DiagnosticLog.error("merge", e)
             success = false
         } finally {
             try {

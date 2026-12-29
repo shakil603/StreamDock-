@@ -10,6 +10,14 @@
 
 -keepattributes Signature, InnerClasses, EnclosingMethod
 
+# NewPipeExtractor + its Rhino JS engine. YouTube signature deciphering
+# runs JavaScript through Rhino and NewPipe wires services up in ways R8
+# cannot follow; shrinking/renaming these classes can silently break
+# extraction in minified release builds while debug builds keep working.
+-keep class org.schabi.newpipe.extractor.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-dontwarn org.schabi.newpipe.extractor.**
+
 # NewPipeExtractor: its Rhino JS engine references JVM-only classes that do
 # not exist on Android; the extractor tolerates their absence at runtime.
 -dontwarn org.mozilla.javascript.**

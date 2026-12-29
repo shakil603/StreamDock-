@@ -75,17 +75,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 
+/**
+ * A shared link plus a unique nonce. The nonce matters: without it,
+ * sharing the *same* link a second time while the app is running would
+ * set the state to the value it already holds, and the resolve effect
+ * would never fire again.
+ */
+private data class SharedLink(val text: String, val nonce: Long)
+
 class MainActivity : ComponentActivity() {
 
-    private var sharedInput by mutableStateOf<String?>(null)
+    private var sharedInput by mutableStateOf<SharedLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         sharedInput = extractSharedText(intent)
+            ?.let { SharedLink(it, System.nanoTime()) }
         setContent {
             StreamDockTheme {
-                StreamDockRoot(sharedText = sharedInput) { sharedInput = null }
+                StreamDockRoot(sharedLink = sharedInput) { sharedInput = null }
             }
         }
     }
@@ -94,6 +103,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         sharedInput = extractSharedText(intent)
+            ?.let { SharedLink(it, System.nanoTime()) }
     }
 
     private fun extractSharedText(intent: Intent?): String? {
@@ -148,7 +158,7 @@ fun openLibraryItem(context: Context, item: LibraryItem) {
 }
 
 @Composable
-fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
+fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -156,6 +166,9 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     var tab by remember { mutableStateOf(Tab.HOME) }
     var platform by remember { mutableStateOf(Platform.YOUTUBE) }
     var sheet by remember { mutableStateOf<ResolveSheetState>(ResolveSheetState.Hidden) }
+    // Incremented on every resolve/search and on sheet dismiss, so a
+    // stale async result cannot reopen a sheet the user already closed.
+    var requestSeq by remember { mutableStateOf(0) }
     var showPasteSheet by remember { mutableStateOf(false) }
     var showReportSheet by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<VideoCard>?>(null) }
@@ -213,16 +226,23 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
         block: suspend () -> ResolvedMedia
     ) {
         focusManager.clearFocus()
+        requestSeq += 1
+        val seq = requestSeq
         sheet = ResolveSheetState.Loading(loadingMessage)
         scope.launch {
             try {
                 val media = block()
-                sheet = ResolveSheetState.Options(media)
+                if (seq == requestSeq) {
+                    sheet = ResolveSheetState.Options(media)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 // Never let an engine crash take the app down with it.
-                sheet = makeError(t)
+                DiagnosticLog.error("resolve", t)
+                if (seq == requestSeq) {
+                    sheet = makeError(t)
+                }
             }
         }
     }
@@ -250,9 +270,12 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     fun submitSearch(query: String) {
         focusManager.clearFocus()
         isSearching = true
+        requestSeq += 1
+        val seq = requestSeq
         scope.launch {
             try {
                 val results = performYoutubeSearch(query)
+                if (seq != requestSeq) return@launch
                 if (results.isEmpty()) {
                     sheet = ResolveSheetState.Error(
                         title = "No results found",
@@ -266,12 +289,17 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                sheet = ResolveSheetState.Error(
-                    title = "Search failed",
-                    message = t.message ?: "YouTube search is unavailable right now. Check your connection and try again."
-                )
+                DiagnosticLog.error("search", t)
+                if (seq == requestSeq) {
+                    sheet = ResolveSheetState.Error(
+                        title = "Search failed",
+                        message = t.message ?: "YouTube search is unavailable right now. Check your connection and try again."
+                    )
+                }
             } finally {
-                isSearching = false
+                if (seq == requestSeq) {
+                    isSearching = false
+                }
             }
         }
     }
@@ -279,6 +307,15 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     fun resolveInput(input: String) {
         val query = input.trim()
         if (query.isEmpty()) return
+        // Pasted text often contains a sentence around the URL; resolve
+        // the embedded link instead of searching for the whole sentence.
+        val embeddedUrl = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE)
+            .find(query)?.value
+            ?.trimEnd('.', ',', ';', ')', ']')
+        if (embeddedUrl != null) {
+            resolveUrl(embeddedUrl)
+            return
+        }
         when {
             UrlUtils.isUrlLike(query) -> resolveUrl(query)
             platform == Platform.YOUTUBE -> submitSearch(query)
@@ -339,6 +376,7 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
             sheet = ResolveSheetState.Hidden
             showMessage("Download started")
         } catch (t: Throwable) {
+            DiagnosticLog.error("download start", t)
             sheet = ResolveSheetState.Error(
                 title = "Couldn't start download",
                 message = t.message ?: "Something went wrong starting the download."
@@ -358,6 +396,7 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            DiagnosticLog.error("feed", t)
             feedError = t.message
                 ?: "Couldn't load trending videos. Check your connection and tap Retry."
         } finally {
@@ -370,9 +409,10 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
         if (feedReloadKey > 0) loadFeed()
     }
 
-    LaunchedEffect(sharedText) {
-        if (!sharedText.isNullOrBlank()) {
-            resolveInput(sharedText)
+    LaunchedEffect(sharedLink) {
+        val link = sharedLink
+        if (link != null && link.text.isNotBlank()) {
+            resolveInput(link.text)
             onSharedConsumed()
         }
     }
@@ -404,7 +444,8 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                     )
 
                     Tab.TRENDING -> TrendingScreen(
-                        cards = feedCards,
+                        // Stable sort: keeps kiosk order for ties/unknown counts.
+                        cards = feedCards.sortedByDescending { it.viewCount },
                         isLoading = feedLoading,
                         errorMessage = feedError,
                         onRetry = { feedReloadKey++ },
@@ -481,7 +522,12 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
 
             is ResolveSheetState.Loading, is ResolveSheetState.Error -> ResolveStatusSheet(
                 state = current,
-                onDismiss = { sheet = ResolveSheetState.Hidden },
+                onDismiss = {
+                    // Invalidate any in-flight resolve so its result does
+                    // not reopen this sheet after the user closed it.
+                    requestSeq += 1
+                    sheet = ResolveSheetState.Hidden
+                },
                 onOpenUrl = {
                     openUrl(context, it)
                     sheet = ResolveSheetState.Hidden
