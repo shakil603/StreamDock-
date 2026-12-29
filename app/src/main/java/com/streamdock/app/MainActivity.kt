@@ -1,0 +1,1281 @@
+package com.streamdock.app
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color as AndroidColor
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+
+/** Hard backstop for the trending loader (the fetcher stops at 12 s). */
+private const val FEED_TIMEOUT_MS = 15_000L
+
+class MainActivity : ComponentActivity() {
+
+    private var sharedInput by mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // The previous launch died before the first screen was up. Starting
+        // the same UI again would just crash again, so show the details in
+        // plain Android views instead (no Compose, no engines involved).
+        // This also triggers when the system killed the process without a Java
+        // stack trace (low memory / native crash) - those are exactly the
+        // launches that used to end in a repeating "StreamDock keeps stopping".
+        if (CrashGuard.startupCrashed) {
+            showSafeModeScreen()
+            return
+        }
+
+        try {
+            enableEdgeToEdge()
+        } catch (t: Throwable) {
+            // Older OEM ROMs sometimes reject the edge-to-edge request.
+            CrashGuard.record(this, t)
+        }
+        sharedInput = extractSharedText(intent)
+        setContent {
+            StreamDockTheme {
+                StreamDockRoot(sharedText = sharedInput) { sharedInput = null }
+            }
+        }
+    }
+
+    /**
+     * Fallback UI for a launch that crashed the previous time. Everything
+     * here is a stock Android view so it cannot fail the same way.
+     */
+    private fun showSafeModeScreen() {
+        val report = CrashGuard.lastCrashText?.takeIf { it.isNotBlank() }
+            ?: CrashGuard.deviceReport(this) + "\n\n" +
+            "কোনো Java স্ট্যাক ট্রেস নেই — অ্যাপটি সম্ভবত সিস্টেম কর্তৃক বন্ধ হয়েছে " +
+            "(মেমরি কম / নেটিভ ক্র্যাশ)। \n" +
+            "(No Java stack trace: the process was most likely killed by the " +
+            "system - low memory or a native crash.)"
+
+        val header = TextView(this).apply {
+            text = "StreamDock গতবার চালু হওয়ার সময়ই বন্ধ হয়ে গিয়েছিল।\n" +
+                "নিচের তথ্যটি কপি করে ডেভেলপারকে পাঠালে সমস্যাটি দ্রুত ঠিক করা যাবে।"
+            textSize = 15f
+            setTextColor(AndroidColor.BLACK)
+            setPadding(0, 0, 0, 24)
+        }
+
+        val details = TextView(this).apply {
+            text = report
+            textSize = 12f
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+            setTextColor(AndroidColor.DKGRAY)
+            setPadding(0, 0, 0, 24)
+        }
+
+        val copy = Button(this).apply {
+            text = "বিস্তারিত কপি করুন"
+            setOnClickListener {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("StreamDock crash", report))
+                Toast.makeText(this@MainActivity, "কপি হয়েছে", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val retry = Button(this).apply {
+            text = "আবার স্বাভাবিকভাবে চালু করুন"
+            setOnClickListener {
+                CrashGuard.reset(this@MainActivity)
+                recreate()
+            }
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 96, 48, 48)
+            addView(header)
+            addView(details)
+            addView(copy)
+            addView(retry)
+        }
+
+        setContentView(
+            ScrollView(this).apply {
+                setBackgroundColor(AndroidColor.WHITE)
+                addView(content)
+            }
+        )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        sharedInput = extractSharedText(intent)
+    }
+
+    private fun extractSharedText(intent: Intent?): String? =
+        if (intent?.action == Intent.ACTION_SEND) {
+            intent.getStringExtra(Intent.EXTRA_TEXT)
+        } else {
+            null
+        }
+}
+
+fun openUrl(context: Context, url: String) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
+    }
+}
+
+fun openLibraryItem(context: Context, item: LibraryItem) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                Uri.parse(item.uri),
+                item.mime.ifBlank { "*/*" }
+            )
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, "No app can open this file", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+
+    var tab by remember { mutableStateOf(Tab.HOME) }
+    var platform by remember { mutableStateOf(Platform.YOUTUBE) }
+    var sheet by remember { mutableStateOf<ResolveSheetState>(ResolveSheetState.Hidden) }
+    var showPasteSheet by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<VideoCard>?>(null) }
+    var searchTitle by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchFieldKey by remember { mutableStateOf(0) }
+
+    // Real home feed (yt-dlp trending -> Innertube fallback). Errors surface
+    // as strings in the UI; this state machine never throws out of Compose,
+    // so a feed failure can never crash the app.
+    var feedCards by remember { mutableStateOf<List<VideoCard>>(emptyList()) }
+    var feedLoading by remember { mutableStateOf(true) }
+    var feedError by remember { mutableStateOf<String?>(null) }
+    var feedReloadKey by remember { mutableStateOf(0) }
+
+    val activeDownload by DownloadRepository.active.collectAsState()
+    val library by DownloadRepository.library.collectAsState()
+
+    val notificationLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    // Android 8/9 save through the legacy public storage path, which needs a
+    // runtime WRITE_EXTERNAL_STORAGE grant. Without it every download failed
+    // with "Permission denied" on exactly those phones.
+    var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val storageLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val action = pendingStorageAction
+            pendingStorageAction = null
+            if (granted) {
+                action?.invoke()
+            } else {
+                Toast.makeText(
+                    context,
+                    "Storage permission needed to save the file",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+    fun ensureStoragePermission(then: () -> Unit) {
+        val needsLegacyStorage = Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needsLegacyStorage) {
+            pendingStorageAction = then
+            try {
+                storageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } catch (t: Throwable) {
+                pendingStorageAction = null
+                then()
+            }
+        } else {
+            then()
+        }
+    }
+
+    fun showMessage(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (e: Exception) {
+                // Permission prompt is best-effort; downloads still work.
+            }
+        }
+    }
+
+    fun launchResolve(
+        loadingMessage: String,
+        makeError: (Throwable) -> ResolveSheetState,
+        block: suspend () -> ResolvedMedia
+    ) {
+        focusManager.clearFocus()
+        sheet = ResolveSheetState.Loading(loadingMessage)
+        scope.launch {
+            try {
+                val media = block()
+                sheet = ResolveSheetState.Options(media)
+            } catch (t: Throwable) {
+                // Never let an engine crash take the app down with it.
+                sheet = makeError(t)
+            }
+        }
+    }
+
+    fun resolveUrl(url: String) {
+        val normalized = UrlUtils.normalize(url)
+        launchResolve(
+            loadingMessage = "Connecting to the ${UrlUtils.platformLabelFor(normalized)} extractor…",
+            makeError = { e ->
+                ResolveSheetState.Error(
+                    title = "Couldn't extract this link",
+                    message = e.message ?: "No downloadable media was found at this link.",
+                    actionLabel = "Open link in browser",
+                    actionUrl = normalized
+                )
+            }
+        ) {
+            EngineResolver.resolveLink(context, normalized)
+        }
+    }
+
+    suspend fun performYoutubeSearch(query: String): List<VideoCard> {
+        val failures = mutableListOf<String>()
+
+        suspend fun attempt(label: String, block: suspend () -> List<VideoCard>): List<VideoCard>? {
+            try {
+                val cards = block()
+                if (cards.isNotEmpty()) return cards
+                failures += "$label: empty"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures += "$label: ${t.message ?: t.javaClass.simpleName}"
+            }
+            return null
+        }
+
+        attempt("NewPipe") { NewPipeYouTubeEngine.search(context, query) }?.let { return it }
+        attempt("yt-dlp") { YtDlpEngine.search(context, "ytsearch20:$query") }?.let { return it }
+        attempt("InnerTube") { InnertubeSearch.search(query) }?.let { return it }
+        attempt("Piped") { PipedClient.search(query) }?.let { return it }
+        attempt("Invidious") { InvidiousClient.search(query) }?.let { return it }
+
+        throw IOException(
+            "Search failed on all engines (${failures.joinToString("; ").take(280)})"
+        )
+    }
+
+    fun submitSearch(query: String) {
+        focusManager.clearFocus()
+        isSearching = true
+        scope.launch {
+            try {
+                val results = performYoutubeSearch(query)
+                if (results.isEmpty()) {
+                    sheet = ResolveSheetState.Error(
+                        title = "No results found",
+                        message = "Nothing matched \"$query\" on YouTube. Try different words."
+                    )
+                } else {
+                    searchResults = results
+                    searchTitle = query
+                    tab = Tab.HOME
+                }
+            } catch (t: Throwable) {
+                sheet = ResolveSheetState.Error(
+                    title = "Search failed",
+                    message = t.message ?: "YouTube search is unavailable right now. Check your connection and try again."
+                )
+            } finally {
+                isSearching = false
+            }
+        }
+    }
+
+    fun resolveInput(input: String) {
+        val query = input.trim()
+        if (query.isEmpty()) return
+        when {
+            UrlUtils.isUrlLike(query) -> resolveUrl(query)
+            platform == Platform.YOUTUBE -> submitSearch(query)
+            else -> {
+                sheet = ResolveSheetState.Error(
+                    title = "Paste a ${platform.label} link",
+                    message = "StreamDock extracts media from ${platform.label} post links. " +
+                        "Keyword search isn't available for ${platform.label} without an account, " +
+                        "so copy the link of the post you want and paste it here.",
+                    actionLabel = "Open ${platform.label}",
+                    actionUrl = platform.homeUrl
+                )
+            }
+        }
+    }
+
+    fun resolveResultCard(card: VideoCard) {
+        val url = card.url?.takeIf { it.isNotBlank() }
+        if (url != null) {
+            resolveUrl(url)
+        } else {
+            sheet = ResolveSheetState.Error(
+                title = "No link for this video",
+                message = "This result did not include a watch link. Try the search bar instead."
+            )
+        }
+    }
+
+    fun startDownload(media: ResolvedMedia, option: DownloadOption) {
+        ensureNotificationPermission()
+        DownloadRepository.dismissFinished()
+        ensureStoragePermission {
+            try {
+                DownloadRepository.enqueue(
+                    context,
+                    DownloadRequestData(
+                        title = media.title,
+                        videoUrl = option.videoUrl,
+                        audioUrl = option.audioUrl,
+                        kind = option.kind,
+                        ext = option.ext,
+                        mime = option.mime,
+                        thumbUrl = media.thumbUrl,
+                        platformLabel = media.platformLabel
+                    )
+                )
+                sheet = ResolveSheetState.Hidden
+                showMessage("Download started")
+            } catch (t: Throwable) {
+                sheet = ResolveSheetState.Error(
+                    title = "Couldn't start download",
+                    message = t.message ?: "Something went wrong starting the download."
+                )
+            }
+        }
+    }
+
+    /**
+     * Trending feed loader.
+     *
+     * Guarantees:
+     *  - the last successful feed is painted *immediately* (no launch spinner);
+     *  - the whole fetch is bounded (the fetcher has its own 12 s ceiling, and
+     *    this adds a hard 15 s backstop), so the loading state can never hang;
+     *  - any failure keeps the cards that are already on screen.
+     */
+    suspend fun loadFeed() {
+        if (feedCards.isEmpty()) {
+            val cached = TrendingCache.load(context)
+            if (cached.isNotEmpty()) {
+                feedCards = cached
+                feedLoading = false
+            }
+        }
+        if (feedCards.isEmpty()) feedLoading = true
+        feedError = null
+        try {
+            val cards = withTimeout(FEED_TIMEOUT_MS) { TrendingFetcher.fetchTrending(context) }
+            if (cards.isNotEmpty()) {
+                feedCards = cards
+            } else if (feedCards.isEmpty()) {
+                feedError = "Trending is empty right now. Tap Retry to load it again."
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // Only surface the error card when there is nothing to show.
+            if (feedCards.isEmpty()) {
+                feedError = t.message
+                    ?: "Couldn't load trending videos. Check your connection and tap Retry."
+            }
+        } finally {
+            feedLoading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { CrashGuard.markReady(context) }
+    LaunchedEffect(Unit) { loadFeed() }
+    LaunchedEffect(feedReloadKey) {
+        if (feedReloadKey > 0) loadFeed()
+    }
+
+    LaunchedEffect(sharedText) {
+        if (!sharedText.isNullOrBlank()) {
+            resolveInput(sharedText)
+            onSharedConsumed()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.White)) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    Tab.HOME -> HomeScreen(
+                        platform = platform,
+                        results = searchResults,
+                        resultsTitle = searchTitle,
+                        isSearching = isSearching,
+                        searchFieldKey = searchFieldKey,
+                        feedCards = feedCards,
+                        feedLoading = feedLoading,
+                        feedError = feedError,
+                        onRetryFeed = { feedReloadKey++ },
+                        onPlatformSelect = { platform = it },
+                        onSubmitSearch = { resolveInput(it) },
+                        onClearSearch = {
+                            searchResults = null
+                            searchTitle = ""
+                            searchFieldKey++
+                        },
+                        onSeeAll = { tab = Tab.TRENDING },
+                        onCardClick = { resolveResultCard(it) },
+                        onCardDownload = { resolveResultCard(it) }
+                    )
+
+                    Tab.TRENDING -> TrendingScreen(
+                        cards = feedCards,
+                        isLoading = feedLoading,
+                        errorMessage = feedError,
+                        onRetry = { feedReloadKey++ },
+                        onDownload = { resolveResultCard(it) }
+                    )
+
+                    Tab.LIBRARY -> LibraryScreen(
+                        items = library,
+                        onOpen = { openLibraryItem(context, it) },
+                        onDelete = {
+                            DownloadRepository.removeLibrary(context, it)
+                            showMessage("Download deleted")
+                        },
+                        onBrowse = { tab = Tab.HOME }
+                    )
+
+                    Tab.ME -> MeScreen(
+                        initialInstance = EnginePrefs.cobaltInstance(context),
+                        initialKey = EnginePrefs.cobaltKey(context),
+                        onSaveEngine = { instance, key ->
+                            EnginePrefs.saveCobalt(context, instance, key)
+                            showMessage("Engine settings saved")
+                        },
+                        onClearLibrary = {
+                            DownloadRepository.clearLibrary(context)
+                            showMessage("Library cleared")
+                        },
+                        onOpenUrl = { openUrl(context, it) }
+                    )
+                }
+
+                activeDownload?.let { active ->
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        DownloadProgressCard(
+                            active = active,
+                            onCancel = { DownloadRepository.cancel(context) },
+                            onDismiss = { DownloadRepository.dismissFinished() },
+                            onOpen = {
+                                val uri = active.savedUri
+                                if (uri != null) {
+                                    openLibraryItem(
+                                        context,
+                                        LibraryItem(
+                                            title = active.title,
+                                            uri = uri,
+                                            mime = active.savedMime,
+                                            ext = "",
+                                            sizeBytes = active.downloadedBytes,
+                                            dateAddedMs = 0L,
+                                            thumbUrl = "",
+                                            platformLabel = ""
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            BottomBar(
+                currentTab = tab,
+                onTabSelect = { tab = it },
+                onCenterDownload = { showPasteSheet = true }
+            )
+        }
+
+        when (val current = sheet) {
+            is ResolveSheetState.Options -> OptionsSheet(
+                media = current.media,
+                onDismiss = { sheet = ResolveSheetState.Hidden },
+                onDownload = { startDownload(current.media, it) }
+            )
+
+            is ResolveSheetState.Loading, is ResolveSheetState.Error -> ResolveStatusSheet(
+                state = current,
+                onDismiss = { sheet = ResolveSheetState.Hidden },
+                onOpenUrl = {
+                    openUrl(context, it)
+                    sheet = ResolveSheetState.Hidden
+                }
+            )
+
+            ResolveSheetState.Hidden -> Unit
+        }
+
+        if (showPasteSheet) {
+            PasteLinkSheet(
+                onDismiss = { showPasteSheet = false },
+                onResolve = {
+                    showPasteSheet = false
+                    resolveInput(it)
+                }
+            )
+        }
+    }
+}
+
+/* ------------------------------- Home tab ------------------------------- */
+
+@Composable
+private fun HomeScreen(
+    platform: Platform,
+    results: List<VideoCard>?,
+    resultsTitle: String,
+    isSearching: Boolean,
+    searchFieldKey: Int,
+    feedCards: List<VideoCard>,
+    feedLoading: Boolean,
+    feedError: String?,
+    onRetryFeed: () -> Unit,
+    onPlatformSelect: (Platform) -> Unit,
+    onSubmitSearch: (String) -> Unit,
+    onClearSearch: () -> Unit,
+    onSeeAll: () -> Unit,
+    onCardClick: (VideoCard) -> Unit,
+    onCardDownload: (VideoCard) -> Unit
+) {
+    var query by remember(searchFieldKey) { mutableStateOf("") }
+    val showResults = results != null
+    val cards = results ?: feedCards
+    val showFeedLoading = !showResults && feedLoading && feedCards.isEmpty()
+    val showFeedError = !showResults && !feedLoading && feedError != null
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp)
+    ) {
+        Spacer(Modifier.height(12.dp))
+
+        SearchBar(
+            value = query,
+            onValueChange = { query = it },
+            isSearching = isSearching,
+            onSubmit = { onSubmitSearch(query) }
+        )
+
+        Spacer(Modifier.height(16.dp))
+        PlatformChips(selected = platform, onSelect = onPlatformSelect)
+
+        Spacer(Modifier.height(20.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (showResults) "Results" else "Trending Now",
+                color = SDColors.Ink,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (showResults) {
+                Text(
+                    "Clear",
+                    color = SDColors.BrandRed,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onClearSearch() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            } else {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSeeAll() }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("See all", color = SDColors.BrandRed, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(2.dp))
+                    ChevronRightIcon(SDColors.BrandRed, Modifier.size(16.dp))
+                }
+            }
+        }
+        if (showResults) {
+            Spacer(Modifier.height(2.dp))
+            Text("for \"$resultsTitle\"", color = SDColors.GrayText, fontSize = 13.sp, maxLines = 1)
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        if (isSearching) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                CircularProgressIndicator(color = SDColors.BrandRed)
+                Spacer(Modifier.height(14.dp))
+                Text("Searching YouTube…", color = SDColors.GrayText, fontSize = 14.sp)
+            }
+        } else if (showFeedLoading) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                CircularProgressIndicator(color = SDColors.BrandRed)
+                Spacer(Modifier.height(14.dp))
+                Text("Loading trending videos…", color = SDColors.GrayText, fontSize = 14.sp)
+            }
+        } else if (showFeedError) {
+            FeedMessage(
+                title = "Couldn't load trending",
+                message = feedError ?: "",
+                actionLabel = "Retry",
+                onAction = onRetryFeed
+            )
+        } else if (cards.isEmpty()) {
+            FeedMessage(
+                title = "Nothing to show yet",
+                message = "Search for a video above, or paste a link with the centre button.",
+                actionLabel = null,
+                onAction = null
+            )
+        } else {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val cardWidth = (maxWidth - 14.dp) / 2
+                cards.chunked(2).forEach { rowCards ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        rowCards.forEach { card ->
+                            VideoGridCard(
+                                card = card,
+                                modifier = Modifier.width(cardWidth),
+                                onClick = { onCardClick(card) },
+                                onDownload = { onCardDownload(card) }
+                            )
+                        }
+                        if (rowCards.size == 1) {
+                            Spacer(Modifier.width(cardWidth))
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun SearchBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    isSearching: Boolean,
+    onSubmit: () -> Unit
+) {
+    val shape = RoundedCornerShape(28.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .shadow(5.dp, shape)
+            .clip(shape)
+            .background(Color.White)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SearchIcon(SDColors.BrandRed, Modifier.size(24.dp))
+        Spacer(Modifier.width(10.dp))
+        TextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.weight(1f),
+            placeholder = {
+                Text(
+                    "Search videos, creators or links",
+                    color = SDColors.LightGray,
+                    fontSize = 16.5.sp,
+                    maxLines = 1
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+            textStyle = TextStyle(fontSize = 16.sp, color = SDColors.Ink),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.White,
+                unfocusedContainerColor = Color.White,
+                disabledContainerColor = Color.White,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+                cursorColor = SDColors.BrandRed,
+                focusedTextColor = SDColors.Ink,
+                unfocusedTextColor = SDColors.Ink
+            )
+        )
+        if (isSearching) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = SDColors.BrandRed,
+                strokeWidth = 2.5.dp
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlatformChips(selected: Platform, onSelect: (Platform) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Platform.values().forEach { platform ->
+            PlatformChip(
+                platform = platform,
+                selected = platform == selected,
+                onClick = { onSelect(platform) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlatformChip(platform: Platform, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier
+            .height(52.dp)
+            .shadow(if (selected) 4.dp else 3.dp, shape)
+            .clip(shape)
+            .then(
+                if (selected) Modifier.background(SDColors.BrandGradient)
+                else Modifier.background(Color.White)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PlatformMark(platform, selected, Modifier.size(24.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(
+            platform.label,
+            color = if (selected) Color.White else SDColors.Ink,
+            fontSize = 15.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun VideoGridCard(
+    card: VideoCard,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onDownload: () -> Unit
+) {
+    Column(modifier.clickable { onClick() }) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.58f)
+                .clip(RoundedCornerShape(18.dp))
+        ) {
+            AsyncImage(
+                model = card.thumbUrl,
+                contentDescription = card.title,
+                contentScale = ContentScale.Crop,
+                placeholder = painterResource(R.drawable.thumb_placeholder),
+                error = painterResource(R.drawable.thumb_placeholder),
+                modifier = Modifier.fillMaxSize()
+            )
+            if (card.duration.isNotBlank()) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(card.duration, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(9.dp))
+        Text(
+            card.title,
+            color = SDColors.Ink,
+            fontSize = 15.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+        )
+        Spacer(Modifier.height(5.dp))
+
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    YouTubeMark(Modifier.size(width = 18.dp, height = 13.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        card.channel,
+                        color = SDColors.GrayText,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    card.viewsLine,
+                    color = SDColors.LightGray,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            DownloadCircleButton(onClick = onDownload)
+        }
+    }
+}
+
+@Composable
+private fun DownloadCircleButton(onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(40.dp)
+            .shadow(4.dp, CircleShape)
+            .clip(CircleShape)
+            .background(Color.White)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        DownloadIcon(SDColors.BrandRed, Modifier.size(19.dp))
+    }
+}
+
+@Composable
+private fun FeedMessage(
+    title: String,
+    message: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 40.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(title, color = SDColors.Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            message,
+            color = SDColors.GrayText,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SDColors.BrandGradient)
+                    .clickable { onAction() }
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    actionLabel,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+/* ----------------------------- Trending tab ----------------------------- */
+
+@Composable
+private fun TrendingScreen(
+    cards: List<VideoCard>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onDownload: (VideoCard) -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(14.dp))
+        Text("Trending", color = SDColors.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text("Most viewed right now", color = SDColors.GrayText, fontSize = 13.sp)
+        Spacer(Modifier.height(18.dp))
+
+        when {
+            isLoading && cards.isEmpty() -> {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = SDColors.BrandRed)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Loading trending videos…", color = SDColors.GrayText, fontSize = 14.sp)
+                }
+            }
+
+            errorMessage != null && cards.isEmpty() -> {
+                FeedMessage(
+                    title = "Couldn't load trending",
+                    message = errorMessage,
+                    actionLabel = "Retry",
+                    onAction = onRetry
+                )
+            }
+
+            cards.isEmpty() -> {
+                FeedMessage(
+                    title = "Nothing trending yet",
+                    message = "Trending is empty right now. Tap Retry, or search for a video on Home.",
+                    actionLabel = "Retry",
+                    onAction = onRetry
+                )
+            }
+
+            else -> {
+                cards.forEachIndexed { index, card ->
+                    TrendingRow(rank = index + 1, card = card, onDownload = { onDownload(card) })
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun TrendingRow(rank: Int, card: VideoCard, onDownload: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .shadow(2.dp, shape)
+            .clip(shape)
+            .background(Color.White)
+            .clickable { onDownload() }
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .width(104.dp)
+                .height(68.dp)
+                .clip(RoundedCornerShape(12.dp))
+        ) {
+            AsyncImage(
+                model = card.thumbUrl,
+                contentDescription = card.title,
+                contentScale = ContentScale.Crop,
+                placeholder = painterResource(R.drawable.thumb_placeholder),
+                error = painterResource(R.drawable.thumb_placeholder),
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(SDColors.BrandGradientDiagonal),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("$rank", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(
+                card.title,
+                color = SDColors.Ink,
+                fontSize = 14.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(5.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                YouTubeMark(Modifier.size(width = 17.dp, height = 12.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    "${card.channel} • ${card.viewsLine}",
+                    color = SDColors.LightGray,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        DownloadCircleButton(onClick = onDownload)
+    }
+}
+
+/* ------------------------------ Bottom bar ------------------------------ */
+
+@Composable
+private fun BottomBar(currentTab: Tab, onTabSelect: (Tab) -> Unit, onCenterDownload: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Color.White)
+            .navigationBarsPadding()
+    ) {
+        Box(Modifier.fillMaxWidth().height(86.dp)) {
+            // Hairline behind the centre button (drawn first, button on top).
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 26.dp)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(SDColors.Divider)
+            )
+
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(62.dp)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NavItem(
+                    modifier = Modifier.weight(1f),
+                    selected = currentTab == Tab.HOME,
+                    label = Tab.HOME.label,
+                    onClick = { onTabSelect(Tab.HOME) }
+                ) { color -> HomeIcon(color, Modifier.size(25.dp)) }
+
+                NavItem(
+                    modifier = Modifier.weight(1f),
+                    selected = currentTab == Tab.TRENDING,
+                    label = Tab.TRENDING.label,
+                    onClick = { onTabSelect(Tab.TRENDING) }
+                ) { color -> TrendingIcon(color, Modifier.size(25.dp)) }
+
+                Spacer(Modifier.weight(1f))
+
+                NavItem(
+                    modifier = Modifier.weight(1f),
+                    selected = currentTab == Tab.LIBRARY,
+                    label = Tab.LIBRARY.label,
+                    onClick = { onTabSelect(Tab.LIBRARY) }
+                ) { color -> FolderIcon(color, Modifier.size(25.dp)) }
+
+                NavItem(
+                    modifier = Modifier.weight(1f),
+                    selected = currentTab == Tab.ME,
+                    label = Tab.ME.label,
+                    onClick = { onTabSelect(Tab.ME) }
+                ) { color -> PersonIcon(color, Modifier.size(25.dp)) }
+            }
+
+            // Big centre download button overlapping the bar, like the design.
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 2.dp)
+                    .size(64.dp)
+                    .shadow(10.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(SDColors.BrandGradientDiagonal)
+                    .clickable { onCenterDownload() },
+                contentAlignment = Alignment.Center
+            ) {
+                DownloadIcon(Color.White, Modifier.size(30.dp), bold = true)
+            }
+
+            // Home-indicator pill, as in the reference design.
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 3.dp)
+                    .width(150.dp)
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color.Black)
+            )
+        }
+    }
+}
+
+@Composable
+private fun NavItem(
+    modifier: Modifier = Modifier,
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit
+) {
+    val tint = if (selected) SDColors.BrandRed else SDColors.NavInactive
+    Column(
+        modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .padding(top = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        icon(tint)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            color = tint,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
