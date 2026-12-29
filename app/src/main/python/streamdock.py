@@ -136,3 +136,11 @@ def extract_info(url):
         return _error(str(exc))
     except Exception as exc:  # Keep the bridge total; Kotlin shows this error.
         return _error("{}: {}".format(type(exc).__name__, exc))
+
+
+def engine_version():
+    """Return bundled engine versions for the diagnostics report."""
+    try:
+        return _json({"yt_dlp": yt_dlp.version.__version__})
+    except Exception as exc:
+        return _error("{}: {}".format(type(exc).__name__, exc))

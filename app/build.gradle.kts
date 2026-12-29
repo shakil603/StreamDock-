@@ -27,8 +27,8 @@ android {
         applicationId = "com.streamdock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
         // Python (Chaquopy) is built per-ABI at build time; arm64-v8a covers
         // virtually every modern phone, x86_64 covers emulators.
         ndk {

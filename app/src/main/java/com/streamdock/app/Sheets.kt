@@ -2,6 +2,7 @@ package com.streamdock.app
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -360,6 +361,12 @@ fun PasteLinkSheet(
                                 ?.toString()
                             if (!clipText.isNullOrBlank()) {
                                 text = clipText.trim()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Clipboard is empty",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -672,7 +679,8 @@ fun DownloadProgressCard(
                                 error = listOfNotNull(
                                     active.message.takeIf { it.isNotBlank() },
                                     active.displayName.takeIf { it.isNotBlank() }
-                                ).joinToString(" • ")
+                                ).joinToString(" • "),
+                                sourceUrl = active.sourceUrl.takeIf { it.isNotBlank() }
                             )
                         )
                     },

@@ -1,6 +1,7 @@
 package com.streamdock.app
 
 import android.content.Context
+import android.os.Build
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
@@ -150,6 +151,13 @@ object YtDlpEngine {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var ytDlpVersion: String? = null
+
+    fun isInitialized(): Boolean = initialized
+
+    fun cachedVersion(): String? = ytDlpVersion
+
     fun init(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -161,6 +169,7 @@ object YtDlpEngine {
                 initialized = true
             } catch (t: Throwable) {
                 // Leave uninitialized: resolve() retries and surfaces the error.
+                DiagnosticLog.error("yt-dlp init", t)
                 initialized = false
             }
         }
@@ -174,17 +183,34 @@ object YtDlpEngine {
             if (error.isNotBlank() && !json.has("formats")) {
                 throw IOException(friendlyError(error))
             }
-            buildResolved(json, url)
+            val resolved = buildResolved(json, url)
+            if (ytDlpVersion == null) {
+                ytDlpVersion = runCatching {
+                    callBridge("engine_version").optString("yt_dlp")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                }.getOrNull()
+            }
+            resolved
         }
 
     private fun callBridge(function: String, vararg args: Any): JSONObject {
         val py = try {
             Python.getInstance()
         } catch (t: Throwable) {
+            DiagnosticLog.error("yt-dlp bridge", t)
             throw IOException("Python engine is not available on this device.", t)
         }
-        val out = py.getModule("streamdock").callAttr(function, *args).toString()
-        return JSONObject(out)
+        val out = try {
+            py.getModule("streamdock").callAttr(function, *args).toString()
+        } catch (t: Throwable) {
+            DiagnosticLog.error("yt-dlp bridge", t)
+            throw IOException("Python engine failed (${t.javaClass.simpleName}).", t)
+        }
+        return try {
+            JSONObject(out)
+        } catch (e: Exception) {
+            throw IOException("Python engine returned invalid data.", e)
+        }
     }
 
     private data class Fmt(
@@ -305,7 +331,71 @@ object YtDlpEngine {
                 )
             }
 
-        var options = progressiveOptions + mergedOptions + audioOptions
+        // WebM video-only + Opus/WebM audio can be muxed into a WebM file
+        // on Android 10+ (MediaMuxer WEBM output). Offered only when the
+        // MP4+M4A pair is unavailable, so MP4 options stay the first choice.
+        val webmMergedOptions: List<DownloadOption> =
+            if (mergedOptions.isEmpty() && Build.VERSION.SDK_INT >= 29) {
+                val bestWebmAudio = formats
+                    .filter { !it.isVideo && it.isAudio && it.ext in setOf("webm", "opus") }
+                    .maxByOrNull { it.abr }
+                if (bestWebmAudio != null) {
+                    formats
+                        .filter { it.isVideo && !it.isAudio && it.ext == "webm" }
+                        .distinctBy { it.height }
+                        .sortedByDescending { it.height }
+                        .take(4)
+                        .map { v ->
+                            DownloadOption(
+                                id = "merged-webm-${v.formatId}",
+                                label = "${v.height}p • Video + Audio",
+                                formatLabel = "WEBM",
+                                ext = "webm",
+                                mime = "video/webm",
+                                kind = OptionKind.MERGED,
+                                videoUrl = v.url,
+                                audioUrl = bestWebmAudio.url
+                            )
+                        }
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+
+        // Last resort when nothing can be merged: offer the video-only
+        // file honestly labelled instead of showing no video at all.
+        val videoOnlyOptions: List<DownloadOption> =
+            if (progressiveOptions.isEmpty() && mergedOptions.isEmpty() &&
+                webmMergedOptions.isEmpty()
+            ) {
+                formats
+                    .filter { it.isVideo && !it.isAudio && it.ext in PROGRESSIVE_EXTS }
+                    .distinctBy { "${it.height}|${it.ext}" }
+                    .sortedByDescending { it.height }
+                    .take(3)
+                    .map { v ->
+                        DownloadOption(
+                            id = "videoonly-${v.formatId}-${v.ext}",
+                            label = if (v.height > 0) {
+                                "${v.height}p • Video only (no sound)"
+                            } else {
+                                "Video only (no sound)"
+                            },
+                            formatLabel = v.ext.uppercase(Locale.US),
+                            ext = v.ext,
+                            mime = mimeForExt(v.ext),
+                            kind = OptionKind.DIRECT,
+                            videoUrl = v.url
+                        )
+                    }
+            } else {
+                emptyList()
+            }
+
+        var options = progressiveOptions + mergedOptions + webmMergedOptions +
+            videoOnlyOptions + audioOptions
 
         if (options.isEmpty()) {
             val directUrl = json.optString("url")
@@ -372,14 +462,14 @@ object YtDlpEngine {
             text.contains("Unsupported URL") ->
                 "yt-dlp does not support this link. Make sure you copied the full video URL."
 
-            text.contains("Sign in to confirm") || text.contains("login", ignoreCase = true) ->
-                "This content needs a login/cookies and cannot be fetched anonymously."
-
             text.contains("Join this channel") || text.contains("Premium") ->
                 "This content is for channel members / Premium subscribers only."
 
             text.contains("bypassed using cookies") || text.contains("cookies", ignoreCase = true) ->
                 "This site requires browser cookies to download."
+
+            text.contains("Sign in to confirm") || text.contains("login", ignoreCase = true) ->
+                "This content needs a login/cookies and cannot be fetched anonymously."
 
             else -> text.take(320).ifBlank { "yt-dlp could not process this link." }
         }
@@ -426,6 +516,8 @@ object NewPipeYouTubeEngine {
     @Volatile
     private var initialized = false
 
+    fun isInitialized(): Boolean = initialized
+
     fun init(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -434,6 +526,7 @@ object NewPipeYouTubeEngine {
                 NewPipe.init(OkHttpDownloader(HttpClients.client))
                 initialized = true
             } catch (t: Throwable) {
+                DiagnosticLog.error("newpipe init", t)
                 initialized = false
             }
         }
@@ -445,6 +538,7 @@ object NewPipeYouTubeEngine {
             val info = try {
                 StreamInfo.getInfo(url)
             } catch (t: Throwable) {
+                DiagnosticLog.error("newpipe resolve", t)
                 throw IOException(friendlyError(t), t)
             }
             buildResolved(info, url)
@@ -454,9 +548,17 @@ object NewPipeYouTubeEngine {
     suspend fun search(context: Context, query: String): List<VideoCard> =
         withContext(Dispatchers.IO) {
             init(context)
-            val extractor = ServiceList.YouTube.getSearchExtractor(query)
-            extractor.fetchPage()
-            toCards(extractor.initialPage?.items?.filterIsInstance<InfoItem>() ?: emptyList())
+            try {
+                val extractor = ServiceList.YouTube.getSearchExtractor(query)
+                extractor.fetchPage()
+                toCards(
+                    extractor.initialPage?.items?.filterIsInstance<InfoItem>()
+                        ?: emptyList()
+                )
+            } catch (e: Exception) {
+                DiagnosticLog.error("newpipe search", e)
+                throw IOException(friendlyError(e), e)
+            }
         }
 
     /**
@@ -488,6 +590,7 @@ object NewPipeYouTubeEngine {
                     lastError = t
                 }
             }
+            lastError?.let { DiagnosticLog.error("newpipe trending", it) }
             throw IOException("NewPipe trending kiosks returned nothing", lastError)
         }
 
@@ -599,7 +702,83 @@ object NewPipeYouTubeEngine {
                 )
             }
 
-        val options = progressiveOptions + mergedOptions + audioOptions
+        // WebM video-only + Opus/WebM audio muxed to WebM (Android 10+),
+        // only when the MP4+M4A pair is unavailable.
+        val webmMergedOptions: List<DownloadOption> =
+            if (mergedOptions.isEmpty() && Build.VERSION.SDK_INT >= 29) {
+                val webmAudioUrl = info.audioStreams
+                    .filter {
+                        val suffix = it.format?.suffix
+                        it.isUrl && (suffix == "webm" || suffix == "opus")
+                    }
+                    .maxByOrNull { it.averageBitrate }
+                    ?.content
+                    ?.takeIf { it.startsWith("http") }
+                if (webmAudioUrl != null) {
+                    info.videoOnlyStreams
+                        .filter { it.isUrl && it.format?.suffix == "webm" }
+                        .distinctBy { it.height }
+                        .sortedByDescending { it.height }
+                        .take(4)
+                        .mapNotNull { v ->
+                            val u = v.content?.takeIf { it.startsWith("http") }
+                                ?: return@mapNotNull null
+                            DownloadOption(
+                                id = "np-merged-webm-${v.itag}",
+                                label = "${v.height}p • Video + Audio",
+                                formatLabel = "WEBM",
+                                ext = "webm",
+                                mime = "video/webm",
+                                kind = OptionKind.MERGED,
+                                videoUrl = u,
+                                audioUrl = webmAudioUrl
+                            )
+                        }
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+
+        // Honest video-only fallback instead of offering no video at all.
+        val videoOnlyOptions: List<DownloadOption> =
+            if (progressiveOptions.isEmpty() && mergedOptions.isEmpty() &&
+                webmMergedOptions.isEmpty()
+            ) {
+                info.videoOnlyStreams
+                    .filter { it.isUrl }
+                    .filter {
+                        val suf = it.format?.suffix
+                        suf != null && suf in setOf("mp4", "webm", "3gp")
+                    }
+                    .distinctBy { "${it.height}-${it.format?.suffix}" }
+                    .sortedByDescending { it.height }
+                    .take(3)
+                    .mapNotNull { v ->
+                        val fmt = v.format ?: return@mapNotNull null
+                        val u = v.content?.takeIf { it.startsWith("http") }
+                            ?: return@mapNotNull null
+                        DownloadOption(
+                            id = "np-videoonly-${v.itag}-${fmt.suffix}",
+                            label = if (v.height > 0) {
+                                "${v.height}p • Video only (no sound)"
+                            } else {
+                                "Video only (no sound)"
+                            },
+                            formatLabel = fmt.suffix.uppercase(Locale.US),
+                            ext = fmt.suffix,
+                            mime = fmt.mimeType,
+                            kind = OptionKind.DIRECT,
+                            videoUrl = u
+                        )
+                    }
+            } else {
+                emptyList()
+            }
+
+        val options = progressiveOptions + mergedOptions + webmMergedOptions +
+            videoOnlyOptions + audioOptions
         if (options.isEmpty()) {
             throw IOException(
                 "NewPipeExtractor found no downloadable streams for this video " +
@@ -622,9 +801,6 @@ object NewPipeYouTubeEngine {
     private fun friendlyError(t: Throwable): String {
         val raw = t.message ?: t.javaClass.simpleName
         return when {
-            raw.contains("Sign in to confirm") || raw.contains("bot", ignoreCase = true) ->
-                "YouTube is blocking this request (bot check). Try again in a moment."
-
             raw.contains("Private video", ignoreCase = true) ->
                 "This video is private."
 
@@ -632,8 +808,17 @@ object NewPipeYouTubeEngine {
                 raw.contains("removed", ignoreCase = true) ->
                 "This video is unavailable (removed or region-locked)."
 
-            raw.contains("age", ignoreCase = true) ->
+            raw.contains("age-restricted", ignoreCase = true) ||
+                raw.contains("age restricted", ignoreCase = true) ||
+                raw.contains("confirm your age", ignoreCase = true) ||
+                raw.contains("over 18", ignoreCase = true) ->
                 "This video is age-restricted and needs a signed-in session."
+
+            raw.contains("Sign in to confirm") ||
+                raw.contains("not a bot", ignoreCase = true) ||
+                raw.contains("bot check", ignoreCase = true) ||
+                raw.contains("captcha", ignoreCase = true) ->
+                "YouTube is blocking this request (bot check). Try again in a moment."
 
             else -> raw.take(280).ifBlank { "NewPipeExtractor could not process this link." }
         }

@@ -75,7 +75,7 @@ fun ReportProblemSheet(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Describe what happened. You can copy the report and paste it wherever you need it; StreamDock does not send it automatically.",
+                "Describe what happened. Copy the report or share it to any app (WhatsApp, Gmail, …); StreamDock never sends it automatically.",
                 color = SDColors.GrayText,
                 fontSize = 13.5.sp,
                 lineHeight = 19.sp
@@ -101,7 +101,7 @@ fun ReportProblemSheet(
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                "REPORT PREVIEW • app, Android and device details are included",
+                "REPORT PREVIEW • app, device, network, storage and recent error log included",
                 color = SDColors.LightGray,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
@@ -137,7 +137,25 @@ fun ReportProblemSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Copy report",
+                        "Copy",
+                        color = SDColors.BrandRed,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(25.dp))
+                        .border(1.dp, SDColors.BrandRed, RoundedCornerShape(25.dp))
+                        .clickable {
+                            ProblemReport.share(context, report)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Share…",
                         color = SDColors.BrandRed,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold

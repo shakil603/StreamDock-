@@ -112,7 +112,9 @@ data class ActiveDownload(
     val message: String = "",
     val savedUri: String? = null,
     val savedMime: String = "",
-    val displayName: String = ""
+    val displayName: String = "",
+    /** Original page URL (not the expiring CDN file URL), for error reports. */
+    val sourceUrl: String = ""
 )
 
 object Formatters {
