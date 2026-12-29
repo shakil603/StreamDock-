@@ -119,18 +119,19 @@ object UrlUtils {
     }
 
     fun platformLabelFor(url: String): String {
-        val host = hostOf(url).lowercase(Locale.US)
+        val host = hostOf(url).lowercase(Locale.US).removePrefix("www.")
+        fun matches(domain: String): Boolean = host == domain || host.endsWith(".$domain")
         return when {
-            host.contains("youtube") || host.contains("youtu.be") -> "YouTube"
-            host.contains("facebook") -> "Facebook"
-            host.contains("instagram") -> "Instagram"
-            host.contains("tiktok") -> "TikTok"
-            host.contains("twitter") || host.contains("x.com") -> "Twitter"
-            host.contains("soundcloud") -> "SoundCloud"
-            host.contains("vimeo") -> "Vimeo"
-            host.contains("dailymotion") -> "Dailymotion"
-            host.contains("twitch") -> "Twitch"
-            else -> host.removePrefix("www.")
+            isYouTubeUrl(url) -> "YouTube"
+            matches("facebook.com") -> "Facebook"
+            matches("instagram.com") -> "Instagram"
+            matches("tiktok.com") -> "TikTok"
+            matches("twitter.com") || matches("x.com") -> "Twitter"
+            matches("soundcloud.com") -> "SoundCloud"
+            matches("vimeo.com") -> "Vimeo"
+            matches("dailymotion.com") -> "Dailymotion"
+            matches("twitch.tv") -> "Twitch"
+            else -> host
         }
     }
 }
@@ -215,8 +216,11 @@ object YtDlpEngine {
                 val formatUrl = o.optString("url")
                 if (formatUrl.isBlank() || formatUrl == "null") continue
                 val cleanPath = formatUrl.substringBefore('?').lowercase(Locale.US)
+                val protocol = o.optString("protocol").lowercase(Locale.US)
                 // HLS/DASH manifests are not single files our downloader can save.
-                if (cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".mpd")) continue
+                if (cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".mpd") ||
+                    protocol.contains("m3u8") || protocol.contains("dash")
+                ) continue
                 val abrValue = when {
                     o.has("abr") && !o.isNull("abr") -> o.optDouble("abr").toInt()
                     o.has("tbr") && !o.isNull("tbr") -> o.optDouble("tbr").toInt()
@@ -305,8 +309,11 @@ object YtDlpEngine {
 
         if (options.isEmpty()) {
             val directUrl = json.optString("url")
+            val directProtocol = json.optString("protocol").lowercase(Locale.US)
             if (directUrl.isNotBlank() &&
-                !directUrl.substringBefore('?').lowercase(Locale.US).endsWith(".m3u8")
+                !directUrl.substringBefore('?').lowercase(Locale.US).endsWith(".m3u8") &&
+                !directUrl.substringBefore('?').lowercase(Locale.US).endsWith(".mpd") &&
+                !directProtocol.contains("m3u8") && !directProtocol.contains("dash")
             ) {
                 val ext = json.optString("ext").lowercase(Locale.US)
                     .takeIf { it in EXT_BY_SUFFIX }

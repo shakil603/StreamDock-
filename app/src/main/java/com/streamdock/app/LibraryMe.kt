@@ -289,7 +289,7 @@ fun MeScreen(
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        "● Engines ready",
+                        "● Open-source engines",
                         color = Color(0xFF178A4C),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold

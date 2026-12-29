@@ -87,6 +87,7 @@ def _clean_info(info):
         "ext": info.get("ext") or "",
         "vcodec": info.get("vcodec"),
         "acodec": info.get("acodec"),
+        "protocol": info.get("protocol") or "",
         "formats": formats,
     }
 

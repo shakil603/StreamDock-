@@ -199,6 +199,9 @@ class DownloadService : Service() {
         when (intent?.action) {
             ACTION_CANCEL -> {
                 cancelRequested = true
+                // Cancel the active job and discard queued jobs so a later
+                // queued item cannot accidentally inherit this cancellation.
+                synchronized(queue) { queue.clear() }
                 // A cancel intent can arrive after the service was recreated.
                 // Do not leave a foreground service running with no job.
                 if (!synchronized(queue) { processing }) {
@@ -217,7 +220,12 @@ class DownloadService : Service() {
                             false
                         }
                     }
-                    if (shouldStart) launchProcessingLoop()
+                    if (shouldStart) {
+                        // A genuinely new processing cycle starts with a
+                        // clean cancellation flag.
+                        cancelRequested = false
+                        launchProcessingLoop()
+                    }
                 } else if (!synchronized(queue) { processing }) {
                     stopForegroundAndSelf(removeNotification = true)
                 }
@@ -285,7 +293,6 @@ class DownloadService : Service() {
     }
 
     private fun runOne(request: DownloadRequestData) {
-        cancelRequested = false
         val isAudio = request.kind == OptionKind.AUDIO || request.mime.startsWith("audio/")
         val displayName = Formatters.sanitizeFileName(request.title, request.ext)
         val saveDirLabel = if (isAudio) "Music/StreamDock" else "Movies/StreamDock"

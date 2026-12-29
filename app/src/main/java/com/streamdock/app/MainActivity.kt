@@ -96,12 +96,16 @@ class MainActivity : ComponentActivity() {
         sharedInput = extractSharedText(intent)
     }
 
-    private fun extractSharedText(intent: Intent?): String? =
-        if (intent?.action == Intent.ACTION_SEND) {
-            intent.getStringExtra(Intent.EXTRA_TEXT)
-        } else {
-            null
-        }
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return null
+        // Sharing apps often add a sentence around the URL. Resolve the first
+        // URL instead of searching for the whole sentence.
+        val url = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE)
+            .find(text)?.value
+            ?.trimEnd('.', ',', ';', ')', ']')
+        return url ?: text
+    }
 }
 
 fun openUrl(context: Context, url: String) {
