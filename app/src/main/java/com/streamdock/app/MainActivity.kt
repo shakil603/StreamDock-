@@ -164,6 +164,21 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // If the same crash keeps happening, cached settings are the most
+        // likely culprit; this clears them without losing downloads.
+        val resetState = Button(this).apply {
+            text = "সমস্যা থেকে গেলে ডেটা রিসেট করে চালু করুন"
+            setOnClickListener {
+                try {
+                    CrashGuard.resetAppState(this@MainActivity)
+                } catch (t: Throwable) {
+                    CrashGuard.record(this@MainActivity, t)
+                }
+                CrashGuard.reset(this@MainActivity)
+                recreate()
+            }
+        }
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 96, 48, 48)
@@ -171,6 +186,7 @@ class MainActivity : ComponentActivity() {
             addView(details)
             addView(copy)
             addView(retry)
+            addView(resetState)
         }
 
         setContentView(

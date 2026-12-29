@@ -10,6 +10,17 @@ thumbnail + duration badge + লাল ডাউনলোড বাটন), আ�
 
 APK **GitHub Actions**-এ বিল্ড হয়; কোড push করলেই অটোমেটিক বিল্ড শুরু হয়।
 
+## সরাসরি APK ডাউনলোড (সবচেয়ে সহজ)
+
+ফোনের ব্রাউজারে এই লিংকটা খুলুন (GitHub লগইন লাগবে না):
+
+```text
+https://github.com/shakil603/StreamDock-/releases/download/apk-latest/app-release.apk
+```
+
+ডাউনলোড হওয়া ফাইলটা খুলুন → "Unknown sources / Install unknown apps" অনুমতি দিন →
+Install। প্রতিবার নতুন বিল্ড হলে একই লিংকে সর্বশেষ APK পাওয়া যাবে।
+
 ---
 
 ## APK ডাউনলোড করবেন যেভাবে (GitHub Actions)

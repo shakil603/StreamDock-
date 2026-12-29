@@ -98,6 +98,31 @@ object CrashGuard {
         lastCrashText = null
     }
 
+    /**
+     * Last-resort repair: wipes the small caches/settings the UI reads at
+     * startup (corrupted preferences are a classic cause of "crashes on every
+     * launch"). Downloaded files and the crash report are left untouched.
+     */
+    fun resetAppState(context: Context) {
+        val app = context.applicationContext
+        try {
+            File(app.applicationInfo.dataDir, "shared_prefs")
+                .listFiles()
+                ?.forEach { runCatching { it.delete() } }
+        } catch (ignored: Throwable) {
+        }
+        try {
+            app.cacheDir?.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+        } catch (ignored: Throwable) {
+        }
+        try {
+            app.filesDir?.listFiles()
+                ?.filter { it.name != FILE_CRASH && it.name != FILE_STARTUP }
+                ?.forEach { runCatching { it.delete() } }
+        } catch (ignored: Throwable) {
+        }
+    }
+
     /** Device + build details, always available (even without a stack trace). */
     fun deviceReport(context: Context): String = try {
         "App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
