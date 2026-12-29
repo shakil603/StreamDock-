@@ -75,7 +75,8 @@ fun ReportProblemSheet(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Describe what happened. Copy the report or share it to any app (WhatsApp, Gmail, …); StreamDock never sends it automatically.",
+                "Describe what happened. Copy the report or share it to any app (WhatsApp, Gmail, …); StreamDock never sends it automatically. " +
+                    "If the app crashed before, the saved crash details are included automatically.",
                 color = SDColors.GrayText,
                 fontSize = 13.5.sp,
                 lineHeight = 19.sp

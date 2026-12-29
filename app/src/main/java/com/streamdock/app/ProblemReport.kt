@@ -82,6 +82,15 @@ object ProblemReport {
         if (!sourceUrl.isNullOrBlank()) {
             lines += "Source link: ${sourceUrl.trim()}"
         }
+        // A crash in a previous session used to be completely lost; the
+        // saved crash (full stack trace) is now part of every report, so
+        // the user can paste it to the developer exactly as captured.
+        val lastCrash = CrashReporter.lastCrashReport(context)
+        if (!lastCrash.isNullOrBlank()) {
+            lines += ""
+            lines += "Last crash (app stopped; saved on this device):"
+            lines += lastCrash.take(6000)
+        }
         lines += ""
         lines += "Recent in-app log (newest last):"
         lines += DiagnosticLog.snapshot(maxEntries = 20)
@@ -103,8 +112,8 @@ object ProblemReport {
             )
             Toast.makeText(context, "Problem report copied", Toast.LENGTH_SHORT).show()
             true
-        } catch (e: Exception) {
-            DiagnosticLog.error("report", e)
+        } catch (t: Throwable) {
+            DiagnosticLog.error("report", t)
             Toast.makeText(context, "Could not copy the report", Toast.LENGTH_SHORT).show()
             false
         }
@@ -121,8 +130,8 @@ object ProblemReport {
             context.startActivity(
                 Intent.createChooser(sendIntent, "Send problem report")
             )
-        } catch (e: Exception) {
-            DiagnosticLog.error("report", e)
+        } catch (t: Throwable) {
+            DiagnosticLog.error("report", t)
             Toast.makeText(context, "No app can send this report", Toast.LENGTH_SHORT).show()
         }
     }

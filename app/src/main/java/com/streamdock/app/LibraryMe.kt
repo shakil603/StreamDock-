@@ -258,8 +258,11 @@ fun MeScreen(
                 .getPackageInfo(context.packageName, 0)
                 .versionName
                 ?.takeIf { it.isNotBlank() }
-        }.getOrNull() ?: "1.1.1"
+        }.getOrNull() ?: "unknown"
     }
+    // Saved crash from a previous session, if any. Kept copyable here even
+    // after the one-time crash popup has been dismissed.
+    val lastCrashReport = remember { CrashReporter.lastCrashReport(context) }
 
     Column(
         Modifier
@@ -387,11 +390,51 @@ fun MeScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Error sheets and failed downloads also have a Copy error report button.",
+                "Error sheets and failed downloads also have a Copy error report button. " +
+                    "If the app ever stops unexpectedly, a popup with a copyable crash " +
+                    "report appears the next time you open it.",
                 color = SDColors.LightGray,
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp
             )
+            if (lastCrashReport != null) {
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .border(1.dp, SDColors.BrandRed, RoundedCornerShape(24.dp))
+                        .clickable {
+                            ProblemReport.copy(
+                                context,
+                                ProblemReport.build(
+                                    context = context,
+                                    description = "Last crash report (app stopped unexpectedly)",
+                                    error = CrashReporter.firstLine(lastCrashReport)
+                                        .takeIf { it.isNotBlank() }
+                                )
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Copy last crash report",
+                        color = SDColors.BrandRed,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    CrashReporter.firstLine(lastCrashReport),
+                    color = SDColors.LightGray,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Spacer(Modifier.height(16.dp))

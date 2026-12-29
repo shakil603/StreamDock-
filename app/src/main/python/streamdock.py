@@ -41,10 +41,14 @@ def _best_thumb(entry):
     thumb = entry.get("thumbnail")
     if thumb:
         return thumb
-    thumbs = entry.get("thumbnails") or []
-    if thumbs:
-        last = thumbs[-1] or {}
-        return last.get("url") or ""
+    # Thumbnails are normally dicts, but be tolerant: some extractors put
+    # plain strings or None in the list, and .get() on those used to crash
+    # the whole extraction with an AttributeError.
+    for item in reversed(entry.get("thumbnails") or []):
+        if isinstance(item, dict) and item.get("url"):
+            return item["url"]
+        if isinstance(item, str) and item:
+            return item
     return ""
 
 
@@ -72,7 +76,7 @@ def _clean_info(info):
         return None
     formats = []
     for fmt in info.get("formats") or []:
-        if not fmt or not fmt.get("url"):
+        if not isinstance(fmt, dict) or not fmt.get("url"):
             continue
         formats.append(_clean_format(fmt))
     return {
@@ -110,23 +114,24 @@ def extract_info(url):
 
         # Playlist/channel/tab URLs: follow the first playable entry. With
         # noplaylist enabled yt-dlp usually does this already, but some
-        # extractors still return an entries collection.
-        if info.get("entries") and not info.get("formats"):
-            entries = [entry for entry in info.get("entries") or [] if entry]
-            if not entries:
-                return _error("This playlist is empty or unavailable.")
-            first = entries[0]
-            if first.get("formats"):
-                info = first
-            else:
-                target = first.get("webpage_url") or first.get("url") or ""
-                if target:
-                    with yt_dlp.YoutubeDL(_base_opts()) as ydl:
-                        info = ydl.extract_info(target, download=False)
-                    if not info:
-                        return _error("Could not open the first item in this playlist.")
-                else:
+        # extractors still return an entries collection (sometimes a
+        # generator, which must be consumed exactly once into a list).
+        if not info.get("formats"):
+            raw_entries = info.get("entries")
+            entries = [entry for entry in raw_entries if entry] if raw_entries else []
+            if entries:
+                first = entries[0]
+                if isinstance(first, dict) and first.get("formats"):
                     info = first
+                elif isinstance(first, dict):
+                    target = first.get("webpage_url") or first.get("url") or ""
+                    if target:
+                        with yt_dlp.YoutubeDL(_base_opts()) as ydl:
+                            info = ydl.extract_info(target, download=False)
+                        if not info:
+                            return _error("Could not open the first item in this playlist.")
+                    else:
+                        info = first
 
         cleaned = _clean_info(info)
         if not cleaned:

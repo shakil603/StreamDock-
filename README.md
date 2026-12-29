@@ -58,8 +58,11 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
   `Movies/StreamDock`-এ, Audio যায় `Music/StreamDock`-এ.
 - **Report a problem** — **Me → Report a problem** থেকে সমস্যা লিখে report
   preview দেখুন এবং **Copy report** চাপুন. Error sheet ও failed download-এও
-  **Copy error report** button আছে. Report-এ app version, Android version,
-  device model এবং error details থাকতে পারে; কিছুই automatically sent হয় না.
+  **Copy error report** button আছে. অ্যাপ হঠাৎ বন্ধ (crash) হলে পরের বার
+  খুললেই crash popup আসে — সেখান থেকে সরাসরি **Copy report** / **Share** করা
+  যায়, আর শেষ crash-এর report **Me** থেকেও copy করা যায়. Report-এ app
+  version, Android version, device model এবং error details থাকতে পারে;
+  কিছুই automatically sent হয় না.
 
 ## Downloader engine (সবই open-source)
 
@@ -117,6 +120,7 @@ app/src/main/java/com/streamdock/app/
 ├── Sheets.kt            # Quality options, paste-link, errors & copyable reports
 ├── ReportProblemSheet.kt # Manual problem report + clipboard copy
 ├── ProblemReport.kt     # Local diagnostic report builder
+├── CrashReporter.kt     # Uncaught-crash capture; popup + copyable report next launch
 ├── LibraryMe.kt         # Library ও Me (engines, help, settings) screens
 ├── Icons.kt             # Canvas দিয়ে হাতে আঁকা icons ও brand marks
 ├── Theme.kt / Models.kt # Design colours ও shared models

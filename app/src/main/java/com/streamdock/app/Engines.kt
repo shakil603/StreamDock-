@@ -555,9 +555,12 @@ object NewPipeYouTubeEngine {
                     extractor.initialPage?.items?.filterIsInstance<InfoItem>()
                         ?: emptyList()
                 )
-            } catch (e: Exception) {
-                DiagnosticLog.error("newpipe search", e)
-                throw IOException(friendlyError(e), e)
+            } catch (t: Throwable) {
+                // Throwable, not just Exception: a missing/broken class in
+                // the JS engine (LinkageError etc.) must become a normal
+                // search error with a copyable report, not a crash.
+                DiagnosticLog.error("newpipe search", t)
+                throw IOException(friendlyError(t), t)
             }
         }
 

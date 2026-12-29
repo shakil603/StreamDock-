@@ -1,5 +1,15 @@
 # StreamDock release rules
 
+# Keep line numbers (and readable names for the diagnostic classes) in
+# release stack traces. Crash reports are copied by users and pasted to
+# the developer; without this R8 obfuscation turns them into a/b/c frames
+# that cannot be traced back to source lines.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+-keep class com.streamdock.app.CrashReporter { *; }
+-keep class com.streamdock.app.DiagnosticLog { *; }
+-keep class com.streamdock.app.ProblemReport { *; }
+
 # Chaquopy (embedded CPython running yt-dlp) bridge classes.
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
