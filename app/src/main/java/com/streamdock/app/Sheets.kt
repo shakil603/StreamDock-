@@ -354,10 +354,15 @@ fun PasteLinkSheet(
                         .clickable {
                             val clipboard =
                                 context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            // ClipData.Item.text (API 11+) is used instead of
+                            // coerceToText() (API 28+): on Android 8.0/8.1
+                            // (minSdk 26) coerceToText does not exist and
+                            // tapping this button crashed with
+                            // NoSuchMethodError.
                             val clipText = clipboard?.primaryClip
                                 ?.takeIf { it.itemCount > 0 }
                                 ?.getItemAt(0)
-                                ?.coerceToText(context)
+                                ?.text
                                 ?.toString()
                             if (!clipText.isNullOrBlank()) {
                                 text = clipText.trim()

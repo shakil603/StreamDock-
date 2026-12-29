@@ -301,7 +301,12 @@ object YtDlpEngine {
                 .map { v ->
                     DownloadOption(
                         id = "merged-${v.formatId}",
-                        label = "${v.height}p • Video + Audio",
+                        // Some extractors report no height; never show "0p".
+                        label = if (v.height > 0) {
+                            "${v.height}p • Video + Audio"
+                        } else {
+                            "Video + Audio"
+                        },
                         formatLabel = "MP4",
                         ext = "mp4",
                         mime = "video/mp4",
@@ -348,7 +353,11 @@ object YtDlpEngine {
                         .map { v ->
                             DownloadOption(
                                 id = "merged-webm-${v.formatId}",
-                                label = "${v.height}p • Video + Audio",
+                                label = if (v.height > 0) {
+                                    "${v.height}p • Video + Audio"
+                                } else {
+                                    "Video + Audio"
+                                },
                                 formatLabel = "WEBM",
                                 ext = "webm",
                                 mime = "video/webm",
@@ -667,7 +676,13 @@ object NewPipeYouTubeEngine {
                         val u = v.content?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
                         DownloadOption(
                             id = "np-merged-${v.itag}",
-                            label = "${v.height}p • Video + Audio",
+                            // Never show "0p" when the extractor reports no
+                            // height for this stream.
+                            label = if (v.height > 0) {
+                                "${v.height}p • Video + Audio"
+                            } else {
+                                v.resolution.ifBlank { "Video + Audio" }
+                            },
                             formatLabel = "MP4",
                             ext = "mp4",
                             mime = "video/mp4",
@@ -728,7 +743,11 @@ object NewPipeYouTubeEngine {
                                 ?: return@mapNotNull null
                             DownloadOption(
                                 id = "np-merged-webm-${v.itag}",
-                                label = "${v.height}p • Video + Audio",
+                                label = if (v.height > 0) {
+                                    "${v.height}p • Video + Audio"
+                                } else {
+                                    v.resolution.ifBlank { "Video + Audio" }
+                                },
                                 formatLabel = "WEBM",
                                 ext = "webm",
                                 mime = "video/webm",

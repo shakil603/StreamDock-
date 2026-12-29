@@ -118,12 +118,24 @@ def extract_info(url):
         # generator, which must be consumed exactly once into a list).
         if not info.get("formats"):
             raw_entries = info.get("entries")
-            entries = [entry for entry in raw_entries if entry] if raw_entries else []
+            # Keep only dict entries: some extractors return entries as a
+            # dict (iterating it yields string keys) or with non-dict
+            # items. Filtering here prevents a stray string from becoming
+            # `info` and crashing _clean_info with an AttributeError.
+            entries = []
+            if raw_entries:
+                try:
+                    entries = [
+                        entry for entry in raw_entries
+                        if isinstance(entry, dict) and entry
+                    ]
+                except TypeError:
+                    entries = []
             if entries:
                 first = entries[0]
-                if isinstance(first, dict) and first.get("formats"):
+                if first.get("formats"):
                     info = first
-                elif isinstance(first, dict):
+                else:
                     target = first.get("webpage_url") or first.get("url") or ""
                     if target:
                         with yt_dlp.YoutubeDL(_base_opts()) as ydl:
