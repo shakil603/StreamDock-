@@ -1043,7 +1043,12 @@ private fun VideoGridCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                // Min-height, not a fixed height: at a larger system
+                // font scale two 19sp lines are taller than 40dp, and a
+                // fixed height clips/overflows the glyphs into the
+                // channel row below (unreadable overlapping title text
+                // on small phones in the Android 9 screenshot).
+                .heightIn(min = 40.dp)
         )
         Spacer(Modifier.height(5.dp))
 
@@ -1057,7 +1062,11 @@ private fun VideoGridCard(
                         color = SDColors.GrayText,
                         fontSize = 13.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        // Take only the row's remaining width so a long
+                        // channel name ellipsizes instead of running
+                        // underneath the download button.
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
                 Spacer(Modifier.height(3.dp))
@@ -1066,7 +1075,8 @@ private fun VideoGridCard(
                     color = SDColors.LightGray,
                     fontSize = 12.5.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
             DownloadCircleButton(onClick = onDownload)
