@@ -312,7 +312,6 @@ fun OptionsSheet(
     }
 }
 
-@Composable
 /**
  * Full-screen in-app video player (platform VideoView, no extra
  * dependency). Used for the detail sheet's Watch preview and for
@@ -453,6 +452,7 @@ fun VideoPlayerDialog(
     }
 }
 
+@Composable
 private fun OptionRow(option: DownloadOption, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Row(
