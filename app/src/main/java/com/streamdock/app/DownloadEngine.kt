@@ -178,6 +178,7 @@ class DownloadService : Service() {
     private var cancelRequested = false
 
     private lateinit var notificationManager: NotificationManager
+    private var foregroundStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -193,18 +194,20 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Must call startForeground promptly for startForegroundService().
-        startForegroundCompat(
-            buildNotification(
-                title = "StreamDock",
-                text = "Preparing download…",
-                progress = -1f,
-                ongoing = true
-            )
-        )
-
+        // Both start and cancel intents can come from startForegroundService().
+        startForegroundIfNeeded()
         when (intent?.action) {
-            ACTION_CANCEL -> cancelRequested = true
+            ACTION_CANCEL -> {
+                cancelRequested = true
+                // Cancel the active job and discard queued jobs so a later
+                // queued item cannot accidentally inherit this cancellation.
+                synchronized(queue) { queue.clear() }
+                // A cancel intent can arrive after the service was recreated.
+                // Do not leave a foreground service running with no job.
+                if (!synchronized(queue) { processing }) {
+                    stopForegroundAndSelf(removeNotification = true)
+                }
+            }
             else -> {
                 val request = intent?.let { parseRequest(it) }
                 if (request != null) {
@@ -217,10 +220,14 @@ class DownloadService : Service() {
                             false
                         }
                     }
-                    if (shouldStart) launchProcessingLoop()
+                    if (shouldStart) {
+                        // A genuinely new processing cycle starts with a
+                        // clean cancellation flag.
+                        cancelRequested = false
+                        launchProcessingLoop()
+                    }
                 } else if (!synchronized(queue) { processing }) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    stopForegroundAndSelf(removeNotification = true)
                 }
             }
         }
@@ -229,6 +236,7 @@ class DownloadService : Service() {
 
     override fun onDestroy() {
         cancelRequested = true
+        foregroundStarted = false
         scope.cancel()
         super.onDestroy()
     }
@@ -258,8 +266,7 @@ class DownloadService : Service() {
                     launchProcessingLoop()
                 } else {
                     // DETACH keeps the final "Download complete" notification.
-                    stopForeground(STOP_FOREGROUND_DETACH)
-                    stopSelf()
+                    stopForegroundAndSelf(removeNotification = false)
                 }
             }
         }
@@ -286,7 +293,6 @@ class DownloadService : Service() {
     }
 
     private fun runOne(request: DownloadRequestData) {
-        cancelRequested = false
         val isAudio = request.kind == OptionKind.AUDIO || request.mime.startsWith("audio/")
         val displayName = Formatters.sanitizeFileName(request.title, request.ext)
         val saveDirLabel = if (isAudio) "Music/StreamDock" else "Movies/StreamDock"
@@ -397,7 +403,7 @@ class DownloadService : Service() {
 
         try {
             if (request.kind == OptionKind.MERGED) {
-                val outcome = downloadMerged(request, displayName, isAudio) { bytes, total, speed, override ->
+                val outcome = downloadMerged(request, displayName) { bytes, total, speed, override ->
                     publishProgress(bytes, total, speed, override)
                 }
                 createdUri = outcome.uri
@@ -416,6 +422,9 @@ class DownloadService : Service() {
                     streamTo(request.videoUrl, request.referer, out) { bytes, total, speed ->
                         publishProgress(bytes, total, speed)
                     }
+                }
+                if (cancelRequested) {
+                    throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
                 }
                 MediaSaver.publish(this, created.uri)
                 finishWith(
@@ -446,7 +455,6 @@ class DownloadService : Service() {
     private fun downloadMerged(
         request: DownloadRequestData,
         displayName: String,
-        isAudio: Boolean,
         onProgress: (bytes: Long, total: Long, speed: Long, progressOverride: Float) -> Unit
     ): MergedOutcome {
         val stamp = System.currentTimeMillis()
@@ -485,31 +493,34 @@ class DownloadService : Service() {
                 )
             )
 
-            val mergedOk = TrackMuxer.merge(videoTmp, audioTmp, mergedTmp)
-            val sourceFile = if (mergedOk) mergedTmp else videoTmp
-            val finalName = if (mergedOk) displayName else displayName
+            if (cancelRequested) {
+                throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
+            }
+            if (!TrackMuxer.merge(videoTmp, audioTmp, mergedTmp)) {
+                throw IOException(
+                    "Audio and video could not be merged on this device. " +
+                        "Choose a progressive or audio-only option instead."
+                )
+            }
             val created = MediaSaver.create(
                 this,
-                finalName,
-                if (mergedOk) "video/mp4" else request.mime,
-                isAudio
+                displayName,
+                "video/mp4",
+                false
             ) ?: throw IOException("Could not create the destination file")
             createdUri = created.uri
 
             val size = created.stream.use { out ->
-                sourceFile.inputStream().use { input ->
+                mergedTmp.inputStream().use { input ->
                     input.copyTo(out)
                 }
-                sourceFile.length()
+                mergedTmp.length()
+            }
+            if (cancelRequested) {
+                throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
             }
             MediaSaver.publish(this, created.uri)
-
-            val note = if (mergedOk) {
-                ""
-            } else {
-                "Saved video-only: this format could not be merged with audio on-device."
-            }
-            return MergedOutcome(created.uri, size, note)
+            return MergedOutcome(created.uri, size, "")
         } catch (e: Exception) {
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
             throw e
@@ -569,6 +580,9 @@ class DownloadService : Service() {
                     }
                 }
             }
+            if (cancelRequested) {
+                throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
+            }
             onProgress(downloaded, total, speed)
             return downloaded
         }
@@ -591,6 +605,29 @@ class DownloadService : Service() {
             progress < 0f
         )
         .build()
+
+    private fun startForegroundIfNeeded() {
+        if (foregroundStarted) return
+        startForegroundCompat(
+            buildNotification(
+                title = "StreamDock",
+                text = "Preparing download…",
+                progress = -1f,
+                ongoing = true
+            )
+        )
+        foregroundStarted = true
+    }
+
+    private fun stopForegroundAndSelf(removeNotification: Boolean) {
+        if (foregroundStarted) {
+            stopForeground(
+                if (removeNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH
+            )
+            foregroundStarted = false
+        }
+        stopSelf()
+    }
 
     private fun startForegroundCompat(notification: android.app.Notification) {
         if (Build.VERSION.SDK_INT >= 29) {
@@ -654,8 +691,17 @@ object MediaSaver {
         } else {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
-        val uri = context.contentResolver.insert(collection, values) ?: return null
-        val stream = context.contentResolver.openOutputStream(uri, "w")
+        val uri = try {
+            context.contentResolver.insert(collection, values) ?: return null
+        } catch (e: Exception) {
+            return null
+        }
+        val stream = try {
+            context.contentResolver.openOutputStream(uri, "w")
+        } catch (e: Exception) {
+            context.contentResolver.delete(uri, null, null)
+            return null
+        }
         if (stream == null) {
             context.contentResolver.delete(uri, null, null)
             return null

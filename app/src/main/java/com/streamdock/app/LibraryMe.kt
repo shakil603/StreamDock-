@@ -22,8 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,8 +37,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,7 +65,7 @@ fun LibraryScreen(
         Text("Library", color = SDColors.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            "${items.size} ${if (items.size == 1) "download" else "downloads"} • Movies/StreamDock",
+            "${items.size} ${if (items.size == 1) "download" else "downloads"} • Movies & Music",
             color = SDColors.GrayText,
             fontSize = 13.sp
         )
@@ -134,7 +130,7 @@ fun LibraryScreen(
             title = { Text("Delete download?", color = SDColors.Ink) },
             text = {
                 Text(
-                    "${item.title}\n\nThe file will also be removed from Movies/StreamDock.",
+                    "${item.title}\n\nThe file will also be removed from its download folder.",
                     color = SDColors.GrayText
                 )
             },
@@ -249,15 +245,10 @@ private fun LibraryRow(item: LibraryItem, onOpen: () -> Unit, onDelete: () -> Un
 
 @Composable
 fun MeScreen(
-    initialInstance: String,
-    initialKey: String,
-    onSaveEngine: (instance: String, key: String) -> Unit,
+    onReportProblem: () -> Unit,
     onClearLibrary: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
-    var instance by remember { mutableStateOf(initialInstance) }
-    var apiKey by remember { mutableStateOf(initialKey) }
-    var showKey by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
 
     Column(
@@ -271,7 +262,6 @@ fun MeScreen(
         Text("Me", color = SDColors.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
 
-        // Profile header
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
@@ -287,7 +277,7 @@ fun MeScreen(
                 Text("StreamDock", color = SDColors.Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "v1.0.0 • Android video & audio downloader",
+                    "v1.1.0 • Android video & audio downloader",
                     color = SDColors.GrayText,
                     fontSize = 13.sp
                 )
@@ -299,7 +289,7 @@ fun MeScreen(
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        "● Engines ready",
+                        "● Open-source engines",
                         color = Color(0xFF178A4C),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -310,7 +300,6 @@ fun MeScreen(
 
         Spacer(Modifier.height(22.dp))
 
-        // Engine card
         MeCard("Downloader engines") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -323,10 +312,15 @@ fun MeScreen(
                     YouTubeMark(Modifier.size(24.dp))
                 }
                 Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("Video engine", color = SDColors.Ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.weight(1f)) {
                     Text(
-                        "NewPipeExtractor (YouTube) + yt-dlp (Python) • open source",
+                        "YouTube",
+                        color = SDColors.Ink,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "NewPipeExtractor only • no Python fallback",
                         color = SDColors.GrayText,
                         fontSize = 12.5.sp
                     )
@@ -344,65 +338,30 @@ fun MeScreen(
                     DownloadIcon(SDColors.FbBlue, Modifier.size(21.dp))
                 }
                 Spacer(Modifier.width(12.dp))
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        "Facebook • Instagram • TikTok • X",
+                        "Facebook • Instagram • TikTok • X • other sites",
                         color = SDColors.Ink,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "Direct page extractor + Cobalt API fallback",
+                        "yt-dlp Python library via Chaquopy",
                         color = SDColors.GrayText,
                         fontSize = 12.5.sp
                     )
                 }
             }
-            Spacer(Modifier.height(18.dp))
+        }
 
-            Text("Cobalt instance URL", color = SDColors.Ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = instance,
-                onValueChange = { instance = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("https://api.cobalt.tools", color = SDColors.LightGray) },
-                shape = RoundedCornerShape(14.dp),
-                singleLine = true,
-                colors = engineFieldColors()
-            )
-            Spacer(Modifier.height(12.dp))
-            Text("Cobalt API key (optional)", color = SDColors.Ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Paste API key from your instance owner", color = SDColors.LightGray) },
-                shape = RoundedCornerShape(14.dp),
-                singleLine = true,
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    Text(
-                        if (showKey) "Hide" else "Show",
-                        color = SDColors.BrandRed,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showKey = !showKey }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                },
-                colors = engineFieldColors()
-            )
-            Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(16.dp))
+
+        MeCard("Help & diagnostics") {
             Text(
-                "The hosted cobalt.tools API is bot-protected, so host your own instance " +
-                    "(github.com/imputnet/cobalt) or use a key from an instance owner.",
-                color = SDColors.LightGray,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp
+                "Something not working? Describe the problem and copy a report with your app, Android and device details. Nothing is sent automatically.",
+                color = SDColors.GrayText,
+                fontSize = 13.sp,
+                lineHeight = 19.sp
             )
             Spacer(Modifier.height(14.dp))
             Box(
@@ -411,16 +370,22 @@ fun MeScreen(
                     .height(48.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(SDColors.BrandGradientDiagonal)
-                    .clickable { onSaveEngine(instance.trim(), apiKey.trim()) },
+                    .clickable(onClick = onReportProblem),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Save engine settings", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Report a problem", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Error sheets and failed downloads also have a Copy error report button.",
+                color = SDColors.LightGray,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp
+            )
         }
 
         Spacer(Modifier.height(16.dp))
 
-        // Storage card
         MeCard("Storage") {
             Text(
                 "• Videos are saved to Movies/StreamDock\n" +
@@ -434,7 +399,6 @@ fun MeScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // About card
         MeCard("About & open source") {
             AboutRow("Source code (GitHub)") { onOpenUrl("https://github.com/shakil603/StreamDock-") }
             DividerLine()
@@ -442,11 +406,11 @@ fun MeScreen(
             DividerLine()
             AboutRow("yt-dlp (Python)") { onOpenUrl("https://github.com/yt-dlp/yt-dlp") }
             DividerLine()
-            AboutRow("Cobalt (AGPL-3.0)") { onOpenUrl("https://github.com/imputnet/cobalt") }
+            AboutRow("Chaquopy (MIT)") { onOpenUrl("https://github.com/chaquo/chaquopy") }
             Spacer(Modifier.height(10.dp))
             Text(
                 "StreamDock is free and open source. YouTube uses NewPipeExtractor (GPL-3.0); " +
-                    "other platforms use yt-dlp (Python, via Chaquopy); the optional Cobalt fallback is by the Cobalt contributors (AGPL-3.0). " +
+                    "other platforms use yt-dlp (Python, via Chaquopy). " +
                     "Please download only content you own or that is free to share.",
                 color = SDColors.LightGray,
                 fontSize = 12.sp,
@@ -540,17 +504,6 @@ private fun DividerLine() {
             .background(SDColors.Divider)
     )
 }
-
-@Composable
-private fun engineFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = Color.White,
-    unfocusedContainerColor = Color.White,
-    focusedBorderColor = SDColors.BrandRed,
-    unfocusedBorderColor = SDColors.Divider,
-    cursorColor = SDColors.BrandRed,
-    focusedTextColor = SDColors.Ink,
-    unfocusedTextColor = SDColors.Ink
-)
 
 private fun formatDate(ms: Long): String = try {
     SimpleDateFormat("d MMM yyyy", Locale.US).format(Date(ms))

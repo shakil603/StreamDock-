@@ -1,12 +1,13 @@
-# StreamDock yt-dlp bridge.
+# StreamDock Python bridge for non-YouTube links.
 #
-# Runs inside the app via Chaquopy (CPython on Android). The Kotlin side
-# calls these functions and always receives a JSON string back - errors are
-# returned as {"error": "..."} instead of raising across the bridge.
+# Runs inside the app via Chaquopy (CPython on Android). Kotlin calls these
+# functions and always receives a JSON string back; errors are returned as
+# {"error": "..."} instead of crossing the bridge as Python exceptions.
 #
-# Extraction only (skip_download): the actual file download is done by the
-# Kotlin downloader using the direct format URLs returned here, and
-# video-only + audio-only pairs are merged on-device with MediaMuxer.
+# YouTube links are routed to NewPipeExtractor in Kotlin and never come here.
+# This module only resolves other sites with yt-dlp. The actual file download
+# is done by the Kotlin downloader; video-only + audio-only pairs are merged
+# on-device with MediaMuxer.
 
 import json
 
@@ -63,7 +64,7 @@ def _clean_format(fmt):
         "format_note",
         "protocol",
     )
-    return {k: fmt.get(k) for k in keys}
+    return {key: fmt.get(key) for key in keys}
 
 
 def _clean_info(info):
@@ -71,7 +72,7 @@ def _clean_info(info):
         return None
     formats = []
     for fmt in info.get("formats") or []:
-        if not fmt.get("url"):
+        if not fmt or not fmt.get("url"):
             continue
         formats.append(_clean_format(fmt))
     return {
@@ -83,97 +84,55 @@ def _clean_info(info):
         "thumbnail": _best_thumb(info),
         "webpage_url": info.get("webpage_url") or info.get("original_url") or "",
         "url": info.get("url") or "",
+        "ext": info.get("ext") or "",
+        "vcodec": info.get("vcodec"),
+        "acodec": info.get("acodec"),
+        "protocol": info.get("protocol") or "",
         "formats": formats,
     }
 
 
-def _clean_entry(entry):
-    if not entry:
-        return None
-    return {
-        "id": entry.get("id") or "",
-        "title": entry.get("title") or "",
-        "uploader": entry.get("uploader") or entry.get("channel") or "",
-        "duration": entry.get("duration"),
-        "view_count": entry.get("view_count"),
-        "thumbnail": _best_thumb(entry),
-        "webpage_url": entry.get("webpage_url") or entry.get("url") or "",
-    }
+def _json(value):
+    return json.dumps(value, ensure_ascii=False)
 
 
-def _entries_to_json(info):
-    items = []
-    for entry in (info or {}).get("entries") or []:
-        cleaned = _clean_entry(entry)
-        if cleaned and cleaned["title"]:
-            items.append(cleaned)
-    return json.dumps({"items": items})
+def _error(message):
+    return _json({"error": message})
 
 
 def extract_info(url):
-    """Resolve one URL to a sanitized info dict (JSON string)."""
+    """Resolve one non-YouTube URL to a sanitized info dict (JSON string)."""
     try:
         with yt_dlp.YoutubeDL(_base_opts()) as ydl:
             info = ydl.extract_info(url, download=False)
         if not info:
-            return json.dumps({"error": "Nothing was found at this link."})
+            return _error("Nothing was found at this link.")
 
-        # Playlist / channel / tab URLs: follow the first playable entry.
+        # Playlist/channel/tab URLs: follow the first playable entry. With
+        # noplaylist enabled yt-dlp usually does this already, but some
+        # extractors still return an entries collection.
         if info.get("entries") and not info.get("formats"):
-            entries = [e for e in info.get("entries") if e]
+            entries = [entry for entry in info.get("entries") or [] if entry]
             if not entries:
-                return json.dumps(
-                    {"error": "This playlist is empty or unavailable."}
-                )
+                return _error("This playlist is empty or unavailable.")
             first = entries[0]
-            if not first.get("formats"):
+            if first.get("formats"):
+                info = first
+            else:
                 target = first.get("webpage_url") or first.get("url") or ""
                 if target:
                     with yt_dlp.YoutubeDL(_base_opts()) as ydl:
                         info = ydl.extract_info(target, download=False)
                     if not info:
-                        return json.dumps(
-                            {
-                                "error": (
-                                    "Could not open the first item "
-                                    "in this playlist."
-                                )
-                            }
-                        )
+                        return _error("Could not open the first item in this playlist.")
                 else:
                     info = first
-            else:
-                info = first
 
         cleaned = _clean_info(info)
         if not cleaned:
-            return json.dumps({"error": "Nothing was found at this link."})
-        return json.dumps(cleaned)
+            return _error("Nothing was found at this link.")
+        return _json(cleaned)
     except yt_dlp.utils.DownloadError as exc:
-        return json.dumps({"error": str(exc)})
-    except Exception as exc:
-        return json.dumps(
-            {"error": "{}: {}".format(type(exc).__name__, exc)}
-        )
-
-
-def search(search_url):
-    """Run a yt-dlp search URL such as 'ytsearch20:query'. Returns items JSON."""
-    try:
-        with yt_dlp.YoutubeDL(_base_opts({"extract_flat": True})) as ydl:
-            info = ydl.extract_info(search_url, download=False)
-        return _entries_to_json(info)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)})
-
-
-def trending():
-    """YouTube trending feed via yt-dlp (Kotlin falls back to Innertube)."""
-    try:
-        with yt_dlp.YoutubeDL(_base_opts({"extract_flat": True})) as ydl:
-            info = ydl.extract_info(
-                "https://www.youtube.com/feed/trending", download=False
-            )
-        return _entries_to_json(info)
-    except Exception as exc:
-        return json.dumps({"error": str(exc)})
+        return _error(str(exc))
+    except Exception as exc:  # Keep the bridge total; Kotlin shows this error.
+        return _error("{}: {}".format(type(exc).__name__, exc))

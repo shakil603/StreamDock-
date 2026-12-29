@@ -69,10 +69,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import java.io.IOException
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -95,12 +96,16 @@ class MainActivity : ComponentActivity() {
         sharedInput = extractSharedText(intent)
     }
 
-    private fun extractSharedText(intent: Intent?): String? =
-        if (intent?.action == Intent.ACTION_SEND) {
-            intent.getStringExtra(Intent.EXTRA_TEXT)
-        } else {
-            null
-        }
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return null
+        // Sharing apps often add a sentence around the URL. Resolve the first
+        // URL instead of searching for the whole sentence.
+        val url = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE)
+            .find(text)?.value
+            ?.trimEnd('.', ',', ';', ')', ']')
+        return url ?: text
+    }
 }
 
 fun openUrl(context: Context, url: String) {
@@ -115,12 +120,26 @@ fun openUrl(context: Context, url: String) {
 
 fun openLibraryItem(context: Context, item: LibraryItem) {
     try {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(
-                Uri.parse(item.uri),
-                item.mime.ifBlank { "*/*" }
+        val storedUri = Uri.parse(item.uri)
+        // File URIs must never be passed to another app on Android 7+.
+        // Older downloads used file:// URIs; upgrade them to a granted
+        // FileProvider URI before starting the viewer.
+        val uri = if (storedUri.scheme == "file") {
+            val file = File(requireNotNull(storedUri.path))
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
             )
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            storedUri
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, item.mime.ifBlank { "*/*" })
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+            )
         }
         context.startActivity(intent)
     } catch (e: Exception) {
@@ -138,14 +157,14 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     var platform by remember { mutableStateOf(Platform.YOUTUBE) }
     var sheet by remember { mutableStateOf<ResolveSheetState>(ResolveSheetState.Hidden) }
     var showPasteSheet by remember { mutableStateOf(false) }
+    var showReportSheet by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<VideoCard>?>(null) }
     var searchTitle by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var searchFieldKey by remember { mutableStateOf(0) }
 
-    // Real home feed (yt-dlp trending -> Innertube fallback). Errors surface
-    // as strings in the UI; this state machine never throws out of Compose,
-    // so a feed failure can never crash the app.
+    // Real YouTube home feed, loaded only through NewPipeExtractor. Errors
+    // surface as strings in the UI instead of crashing Compose.
     var feedCards by remember { mutableStateOf<List<VideoCard>>(emptyList()) }
     var feedLoading by remember { mutableStateOf(true) }
     var feedError by remember { mutableStateOf<String?>(null) }
@@ -156,6 +175,18 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
 
     val notificationLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val storagePermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            Toast.makeText(
+                context,
+                if (granted) {
+                    "Storage permission granted. Tap Download again."
+                } else {
+                    "Storage permission is required for Android 9 and below."
+                },
+                Toast.LENGTH_LONG
+            ).show()
+        }
 
     fun showMessage(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -187,6 +218,8 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
             try {
                 val media = block()
                 sheet = ResolveSheetState.Options(media)
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 // Never let an engine crash take the app down with it.
                 sheet = makeError(t)
@@ -197,7 +230,7 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     fun resolveUrl(url: String) {
         val normalized = UrlUtils.normalize(url)
         launchResolve(
-            loadingMessage = "Connecting to the ${UrlUtils.platformLabelFor(normalized)} extractor…",
+            loadingMessage = "Connecting to ${UrlUtils.engineLabelFor(normalized)}…",
             makeError = { e ->
                 ResolveSheetState.Error(
                     title = "Couldn't extract this link",
@@ -211,32 +244,8 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
         }
     }
 
-    suspend fun performYoutubeSearch(query: String): List<VideoCard> {
-        val failures = mutableListOf<String>()
-
-        suspend fun attempt(label: String, block: suspend () -> List<VideoCard>): List<VideoCard>? {
-            try {
-                val cards = block()
-                if (cards.isNotEmpty()) return cards
-                failures += "$label: empty"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                failures += "$label: ${t.message ?: t.javaClass.simpleName}"
-            }
-            return null
-        }
-
-        attempt("NewPipe") { NewPipeYouTubeEngine.search(context, query) }?.let { return it }
-        attempt("yt-dlp") { YtDlpEngine.search(context, "ytsearch20:$query") }?.let { return it }
-        attempt("InnerTube") { InnertubeSearch.search(query) }?.let { return it }
-        attempt("Piped") { PipedClient.search(query) }?.let { return it }
-        attempt("Invidious") { InvidiousClient.search(query) }?.let { return it }
-
-        throw IOException(
-            "Search failed on all engines (${failures.joinToString("; ").take(280)})"
-        )
-    }
+    suspend fun performYoutubeSearch(query: String): List<VideoCard> =
+        NewPipeYouTubeEngine.search(context, query)
 
     fun submitSearch(query: String) {
         focusManager.clearFocus()
@@ -254,6 +263,8 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                     searchTitle = query
                     tab = Tab.HOME
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 sheet = ResolveSheetState.Error(
                     title = "Search failed",
@@ -297,6 +308,16 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     }
 
     fun startDownload(media: ResolvedMedia, option: DownloadOption) {
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            showMessage("Allow storage access, then tap Download again")
+            return
+        }
         ensureNotificationPermission()
         DownloadRepository.dismissFinished()
         try {
@@ -310,7 +331,9 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                     ext = option.ext,
                     mime = option.mime,
                     thumbUrl = media.thumbUrl,
-                    platformLabel = media.platformLabel
+                    platformLabel = media.platformLabel,
+                    // Some hosts require the originating page as Referer.
+                    referer = media.sourceUrl
                 )
             )
             sheet = ResolveSheetState.Hidden
@@ -332,6 +355,8 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
             if (cards.isEmpty()) {
                 feedError = "Trending is empty right now. Tap Retry to load it again."
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             feedError = t.message
                 ?: "Couldn't load trending videos. Check your connection and tap Retry."
@@ -397,12 +422,7 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                     )
 
                     Tab.ME -> MeScreen(
-                        initialInstance = EnginePrefs.cobaltInstance(context),
-                        initialKey = EnginePrefs.cobaltKey(context),
-                        onSaveEngine = { instance, key ->
-                            EnginePrefs.saveCobalt(context, instance, key)
-                            showMessage("Engine settings saved")
-                        },
+                        onReportProblem = { showReportSheet = true },
                         onClearLibrary = {
                             DownloadRepository.clearLibrary(context)
                             showMessage("Library cleared")
@@ -479,6 +499,10 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
                     resolveInput(it)
                 }
             )
+        }
+
+        if (showReportSheet) {
+            ReportProblemSheet(onDismiss = { showReportSheet = false })
         }
     }
 }

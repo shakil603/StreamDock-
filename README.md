@@ -2,11 +2,10 @@
 
 ![Reference design](download.png)
 
-`download.png` ডিজাইনটা হুবহু কপি করে বানানো একটি Android ডাউনলোডার অ্যাপ।
-সাদা ব্যাকগ্রাউন্ড, উপরে সার্চ বার, তার নিচে YouTube / Facebook / Instagram /
-TikTok / Twitter প্ল্যাটফর্ম চিপস, মাঝখানে "Trending Now" গ্রিড (২ কলাম,
-thumbnail + duration badge + লাল ডাউনলোড বাটন), আর নিচে বড় লাল ডাউনলোড
-বাটনসহ বটম নেভিগেশন — সবকিছুই ডিজাইন অনুযায়ী।
+`download.png` ডিজাইন অনুযায়ী বানানো একটি Android ডাউনলোডার অ্যাপ। সাদা
+ব্যাকগ্রাউন্ড, উপরে সার্চ বার, YouTube / Facebook / Instagram / TikTok /
+Twitter প্ল্যাটফর্ম চিপস, Trending Now গ্রিড, বড় লাল ডাউনলোড বাটন এবং
+Library / Me tabs রয়েছে।
 
 APK **GitHub Actions**-এ বিল্ড হয়; কোড push করলেই অটোমেটিক বিল্ড শুরু হয়।
 
@@ -14,20 +13,19 @@ APK **GitHub Actions**-এ বিল্ড হয়; কোড push করল�
 
 ## APK ডাউনলোড করবেন যেভাবে (GitHub Actions)
 
-1. এই রিপোর **Actions** ট্যাবে যান।
-2. **Build Android APK** ওয়ার্কফ্লোর সর্বশেষ run-টিতে ক্লিক করুন।
-3. নিচে **Artifacts** সেকশনে `StreamDock-APK` নামের ফাইলটি ডাউনলোড করুন (zip)।
-4. Zip খুলে `app-release.apk` পেয়ে যাবেন — ফোনে install করুন।
+1. এই রিপোর **Actions** ট্যাবে যান.
+2. **Build Android APK** ওয়ার্কফ্লোর সর্বশেষ successful run-টিতে ক্লিক করুন.
+3. নিচে **Artifacts** সেকশনে `StreamDock-APK` নামের ফাইলটি ডাউনলোড করুন (zip).
+4. Zip খুলে `app-release.apk` পেয়ে যাবেন — ফোনে install করুন.
 
 > প্রথমবার install-এর সময় Android "unknown sources" অনুমতি চাইতে পারে;
-> সেটা Allow করলেই হবে।
+> সেটা Allow করলেই হবে.
 
 ### স্থায়ী signing key (ঐচ্ছিক)
 
-CI ডিফল্টভাবে একটি অস্থায়ী (ephemeral) key দিয়ে APK sign করে, তাই APK
-install করা যাবে, কিন্তু পরের বিল্ডে update install করতে হলে আগে uninstall
-লাগতে পারে। স্থায়ী key ব্যবহার করতে **Settings → Secrets and variables →
-Actions**-এ এই secrets যোগ করুন:
+CI ডিফল্টভাবে একটি অস্থায়ী (ephemeral) key দিয়ে APK sign করে। স্থায়ী key
+ব্যবহার করতে **Settings → Secrets and variables → Actions**-এ এই secrets
+যোগ করুন:
 
 | Secret | মান |
 |---|---|
@@ -36,58 +34,63 @@ Actions**-এ এই secrets যোগ করুন:
 | `STREAMDOCK_KEY_ALIAS` | key alias |
 | `STREAMDOCK_KEY_PASSWORD` | key password |
 
-Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব্যবহার করবে, না থাকলে অস্থায়ী key বানাবে।
+Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব্যবহার করবে, না থাকলে অস্থায়ী key বানাবে.
 
 ---
 
 ## ফিচার
 
-- **Home** — ডিজাইনের হুবহু স্ক্রিন: সার্চ বার, প্ল্যাটফর্ম চিপস, Trending Now গ্রিড।
-- **সার্চ** — YouTube-এ keyword search (Innertube backend), অথবা যেকোনো
-  প্ল্যাটফর্মের লিংক paste করুন।
-- **Share to StreamDock** — অন্য অ্যাপ থেকে YouTube/Facebook ইত্যাদির লিংক
-  share করলেই সরাসরি StreamDock-এ ডাউনলোড অপশন খুলবে।
-- **কোয়ালিটি অপশন** — With sound (360p), Video + Audio merge (720p/1080p…),
-  Audio only (M4A/Opus)। Merge ফোনেই হয় (MediaMuxer), কোনো server লাগে না।
-- **বড় লাল ডাউনলোড বাটন** — ক্লিপবোর্ড থেকে paste করে দ্রুত লিংক ডাউনলোড।
-- **Trending tab** — ভিউ অনুযায়ী সাজানো ট্রেন্ডিং লিস্ট।
-- **Library tab** — সব ডাউনলোড করা ফাইল: Play/Open, Delete।
-  Video যায় `Movies/StreamDock`-এ, Audio যায় `Music/StreamDock`-এ।
+- **Home** — সার্চ বার, প্ল্যাটফর্ম চিপস এবং NewPipe থেকে আসা real YouTube
+  trending cards.
+- **YouTube search** — keyword search একদম **NewPipeExtractor** দিয়ে;
+  yt-dlp, Innertube, Piped বা Invidious fallback ব্যবহার হয় না.
+- **অন্যান্য প্ল্যাটফর্ম** — Facebook / Instagram / TikTok / X / অন্য supported
+  site-এর লিংক paste করুন; extraction একদম **yt-dlp (Python)** দিয়ে,
+  Chaquopy-তে অ্যাপের ভেতরেই চলে.
+- **Share to StreamDock** — অন্য অ্যাপ থেকে লিংক share করলেই download option
+  খুলবে.
+- **কোয়ালিটি অপশন** — With sound (progressive), Video + Audio merge
+  (MP4/M4A), এবং Audio only। Merge ফোনেই হয় (MediaMuxer); unsupported
+  merge হলে video-only ফাইল silently save করা হয় না, clear error দেখায়.
 - **Download progress** — foreground service + notification, progress/speed,
-  cancel সুবিধাসহ।
-- **Me tab** — engine status, Cobalt instance/key সেটিংস, লাইসেন্স ও credits।
+  cancel সুবিধাসহ.
+- **Library tab** — ডাউনলোড করা ফাইল: Play/Open, Delete. Video যায়
+  `Movies/StreamDock`-এ, Audio যায় `Music/StreamDock`-এ.
+- **Report a problem** — **Me → Report a problem** থেকে সমস্যা লিখে report
+  preview দেখুন এবং **Copy report** চাপুন. Error sheet ও failed download-এও
+  **Copy error report** button আছে. Report-এ app version, Android version,
+  device model এবং error details থাকতে পারে; কিছুই automatically sent হয় না.
 
 ## Downloader engine (সবই open-source)
 
 | কাজ | Engine |
 |---|---|
-| YouTube link extraction | [**NewPipeExtractor**](https://github.com/TeamNewPipe/NewPipeExtractor) v0.26.1 — NewPipe অ্যাপের নিজস্ব open-source core (GPL-3.0); ব্যর্থ হলে yt-dlp safety-net |
-| অন্যান্য platform (1000+ site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) 2025.12.8 (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython-এ |
-| YouTube keyword search + trending | yt-dlp search (`ytsearch20:`) / trending extractor; ব্যর্থ হলে InnerTube (web client) fallback |
-| Facebook / Instagram / TikTok / Twitter(X) ইত্যাদি | yt-dlp-এর নিজস্ব extractor (একই Python engine); ব্যর্থ হলে পেজের ভেতরে থাকা media URL খোঁজা (`og:video`, JSON-LD `contentUrl`, TikTok-এর `playAddr`, Facebook-এর `hd_src_no_r_candidate`, সরাসরি `.mp4` লিংক ইত্যাদি) |
-| উপরের কোনোটা কাজ না করলে | [**Cobalt**](https://github.com/imputnet/cobalt) API fallback (AGPL-3.0) — **Me → Engine** থেকে নিজের instance URL ও API key বসানো যায় |
+| YouTube link extraction, keyword search ও trending | [**NewPipeExtractor**](https://github.com/TeamNewPipe/NewPipeExtractor) v0.26.1 — NewPipe অ্যাপের নিজস্ব open-source core (GPL-3.0). **শুধু NewPipe**, অন্য engine fallback নেই |
+| অন্যান্য platform (yt-dlp supported site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) 2025.12.8 (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython |
+| File download ও progress | Kotlin + OkHttp; separate audio/video tracks ফোনেই MediaMuxer দিয়ে merge |
 
 ### জানা সীমাবদ্ধতা
 
-- Private বা login-walled post (বিশেষ করে Instagram/Facebook) কোনো public
-  extractor-ই আনতে পারে না; সেগুলোর ক্ষেত্রে Cobalt instance/key অথবা
-  browser থেকে সরাসরি media link লাগতে পারে।
-- Home ও Trending স্ক্রিনের সব কার্ড real data: yt-dlp trending/search
-  (ব্যর্থ হলে InnerTube fallback) থেকে আসে। কোনো fixed demo content নেই।
-- Cobalt-এর hosted instance (api.cobalt.tools) bot-protected; তাই নিজের
-  instance host করা বা instance owner-এর key ব্যবহার করাই অফিসিয়াল উপায়।
+- Private বা login-walled post (বিশেষ করে Instagram/Facebook) public
+  extractor-ই আনতে পারে না; browser থেকে সরাসরি media link বা login-cookies
+  লাগতে পারে.
+- YouTube search/trending NewPipeExtractor-এর ওপর নির্ভরশীল; YouTube বা
+  NewPipe request blocked হলে অ্যাপে error দেখাবে এবং **Copy error report**
+  দিয়ে report copied যাবে.
+- Home ও Trending স্ক্রিনের cards real NewPipe data থেকে আসে; fixed demo
+  content নেই.
 
 ---
 
 ## লোকালি বিল্ড
 
-প্রয়োজন: **JDK 17**, **Android SDK 35**।
+প্রয়োজন: **JDK 17**, **Android SDK 35**.
 
 ```bash
 git clone https://github.com/shakil603/StreamDock-.git
 cd StreamDock-
 
-# wrapper jar রিপোতে না থাকলে একবার বানিয়ে নিন (GitHub Actions নিজে থেকেই বানায়):
+# wrapper jar/scripts রিপোতে না থাকলে একবার বানিয়ে নিন:
 # gradle wrapper --gradle-version 8.9 --distribution-type bin
 
 ./gradlew :app:assembleRelease
@@ -103,29 +106,33 @@ keyAlias=streamdock
 keyPassword=your-key-password
 ```
 
-`keystore.properties` ও `*.jks` ফাইল `.gitignore`-এ আছে, ভুলেও commit করবেন না।
+`keystore.properties` ও `*.jks` ফাইল `.gitignore`-এ আছে, ভুলেও commit
+করবেন না.
 
 ## প্রজেক্ট স্ট্রাকচার
 
 ```text
 app/src/main/java/com/streamdock/app/
 ├── MainActivity.kt      # Home / Trending / BottomBar + resolve/search flow
-├── Sheets.kt            # Quality options, paste-link, error & progress UI
-├── LibraryMe.kt         # Library ও Me (settings) স্ক্রিন
-├── Icons.kt             # Canvas দিয়ে হাতে আঁকা আইকন ও brand mark
-├── Theme.kt / Models.kt # ডিজাইনের রং ও shared models
-├── Engines.kt           # NewPipeExtractor (YouTube), yt-dlp engine, Innertube search,
-│                        # generic extractor + Cobalt client
-├── DownloadEngine.kt    # Foreground download service, MediaStore saver,
-│                        # audio+video muxer (merge)
-└── StreamDockApp.kt     # Engine init + Cobalt settings storage
+├── Sheets.kt            # Quality options, paste-link, errors & copyable reports
+├── ReportProblemSheet.kt # Manual problem report + clipboard copy
+├── ProblemReport.kt     # Local diagnostic report builder
+├── LibraryMe.kt         # Library ও Me (engines, help, settings) screens
+├── Icons.kt             # Canvas দিয়ে হাতে আঁকা icons ও brand marks
+├── Theme.kt / Models.kt # Design colours ও shared models
+├── Engines.kt           # NewPipeExtractor (YouTube only), yt-dlp engine,
+│                        # and strict platform routing
+├── DownloadEngine.kt    # Foreground service, MediaStore saver, FileProvider,
+│                        # and audio+video muxer
+└── StreamDockApp.kt     # Engine warm-up + library restore
 
-.github/workflows/build-apk.yml   # APK বিল্ড + artifact upload
+app/src/main/python/streamdock.py # Chaquopy/yt-dlp bridge (non-YouTube only)
+.github/workflows/build-apk.yml   # APK build + artifact upload
 ```
 
 ## লাইসেন্স ও credits
 
-StreamDock free & open source।
-Video extraction: NewPipeExtractor (GPL-3.0, YouTube) · yt-dlp 2025.12.8 (Python, Unlicense) via Chaquopy (MIT) · Cobalt fallback:
-Cobalt contributors (AGPL-3.0) · অনুগ্রহ করে শুধু নিজের বা free-to-share
-কনটেন্ট ডাউনলোড করুন।
+StreamDock free & open source.
+Video extraction: NewPipeExtractor (GPL-3.0, YouTube only) · yt-dlp
+2025.12.8 (Python, Unlicense) via Chaquopy (MIT) · Kotlin/Android components
+(Apache-2.0). অনুগ্রহ করে শুধু নিজের বা free-to-share কনটেন্ট ডাউনলোড করুন.
