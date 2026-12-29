@@ -92,7 +92,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
-/** Hard backstop for the trending loader (the fetcher stops at 30 s). */
+/** Hard backstop for the trending loader (the fetcher stops at 25 s). */
 private const val FEED_TIMEOUT_MS = 35_000L
 
 class MainActivity : ComponentActivity() {
@@ -109,7 +109,17 @@ class MainActivity : ComponentActivity() {
         // stack trace (low memory / native crash) - those are exactly the
         // launches that used to end in a repeating "StreamDock keeps stopping".
         if (CrashGuard.startupCrashed) {
-            showSafeModeScreen()
+            try {
+                showSafeModeScreen()
+            } catch (t: Throwable) {
+                CrashGuard.record(this, t)
+                setContentView(TextView(this).apply {
+                    text = "StreamDock আগেরবার চালু হওয়ার সময় বন্ধ হয়ে গিয়েছিল।\n" +
+                        "অ্যাপটি আবার খুলুন — বিস্তারিত safe-mode স্ক্রিনে পাবেন।"
+                    textSize = 16f
+                    setPadding(48, 96, 48, 48)
+                })
+            }
             return
         }
 
@@ -120,10 +130,25 @@ class MainActivity : ComponentActivity() {
             CrashGuard.record(this, t)
         }
         sharedInput = extractSharedText(intent)
-        setContent {
-            StreamDockTheme {
-                StreamDockRoot(sharedText = sharedInput) { sharedInput = null }
+        try {
+            setContent {
+                StreamDockTheme {
+                    StreamDockRoot(sharedText = sharedInput) { sharedInput = null }
+                }
             }
+        } catch (t: Throwable) {
+            // First-frame composition blew up: record it and fall back to the
+            // plain-view safe-mode screen instead of dying with the system
+            // "keeps stopping" dialog.
+            CrashGuard.record(this, t)
+            runCatching { showSafeModeScreen() }
+                .onFailure {
+                    setContentView(TextView(this).apply {
+                        text = "StreamDock চালু হতে পারেনি। আবার খুললে বিস্তারিত দেখতে পাবেন।"
+                        textSize = 16f
+                        setPadding(48, 96, 48, 48)
+                    })
+                }
         }
     }
 
@@ -367,38 +392,25 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
     }
 
     suspend fun performYoutubeSearch(query: String): List<VideoCard> {
-        val failures = mutableListOf<String>()
-
-        suspend fun attempt(label: String, block: suspend () -> List<VideoCard>): List<VideoCard>? {
-            try {
-                // Bounded per engine so one hung source can't pin the search
-                // spinner forever.
-                val cards = withTimeoutOrNull(20_000L) { block() }
-                if (!cards.isNullOrEmpty()) return cards
-                failures += if (cards == null) "$label: timeout" else "$label: empty"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                failures += "$label: ${t.message ?: t.javaClass.simpleName}"
+        // YouTube search goes through NewPipeExtractor only (product
+        // decision). Its blocking fetchPage() is bounded by the shared
+        // HTTP client's 20 s call timeout, and every failure lands here as
+        // a normal exception shown in the error sheet — never a crash and
+        // never an embedded-Python (yt-dlp) attempt.
+        return try {
+            val cards = NewPipeYouTubeEngine.search(context, query)
+            if (cards.isEmpty()) {
+                throw IOException("NewPipe search returned no results for \"$query\"")
             }
-            return null
+            cards
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            throw IOException(
+                "YouTube search failed: ${t.message ?: t.javaClass.simpleName}",
+                t
+            )
         }
-
-        // NOTE: deliberately no yt-dlp/Python attempt here. Starting the
-        // embedded CPython interpreter in the middle of a search is a native
-        // memory spike that can kill the whole app on low-end phones — the
-        // "kicked out while loading content" report. Light JSON APIs go
-        // first (fast, cancellable, short per-instance timeouts); the heavy
-        // NewPipeExtractor HTML parser is only a last resort because its
-        // blocking fetches cannot be cancelled mid-flight.
-        attempt("Invidious") { InvidiousClient.search(query) }?.let { return it }
-        attempt("Piped") { PipedClient.search(query) }?.let { return it }
-        attempt("InnerTube") { InnertubeSearch.search(query) }?.let { return it }
-        attempt("NewPipe") { NewPipeYouTubeEngine.search(context, query) }?.let { return it }
-
-        throw IOException(
-            "Search failed on all engines (${failures.joinToString("; ").take(280)})"
-        )
     }
 
     fun submitSearch(query: String) {
@@ -935,7 +947,12 @@ private fun PlatformChip(platform: Platform, selected: Boolean, onClick: () -> U
 @Composable
 private fun rememberThumbRequest(url: String?): ImageRequest? {
     val context = LocalContext.current
-    val clean = url?.trim()?.takeIf { it.isNotBlank() }
+    // Only absolute http(s) URLs are handed to Coil; anything else (relative
+    // paths, blanks, junk from an extractor) renders the placeholder instead
+    // of risking a loader failure inside composition.
+    val clean = url?.trim()?.takeIf {
+        it.startsWith("https://") || it.startsWith("http://")
+    }
     return remember(clean) {
         clean?.let {
             ImageRequest.Builder(context)

@@ -46,8 +46,9 @@ object HttpClients {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             // Bounded hard: a hung request must never pin a worker thread
-            // (or the whole content load) for two minutes.
-            .callTimeout(45, TimeUnit.SECONDS)
+            // (or the whole content load) for two minutes. 20 s also caps
+            // NewPipeExtractor's blocking fetchPage() calls.
+            .callTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -660,14 +661,32 @@ object NewPipeYouTubeEngine {
     suspend fun trending(context: Context): List<VideoCard> =
         withContext(Dispatchers.IO) {
             init(context)
-            val candidates = mutableListOf("Trending")
-            try {
+            // YouTube-only feed (per product decision): NewPipeExtractor
+            // kiosks first. The classic "Trending" kiosk is dead upstream
+            // (FEtrending -> HTTP 400), so category kiosks (Live/Music/
+            // Gaming/News/Movies charts) are tried as well, in order.
+            val available = try {
                 ServiceList.YouTube.kioskList.availableKiosks
-                    .filter { it.contains("Trending", ignoreCase = true) }
-                    .forEach { if (it !in candidates) candidates += it }
             } catch (t: Throwable) {
-                // Keep only the literal "Trending" candidate.
+                emptyList<String>()
             }
+            val candidates = mutableListOf<String>()
+            listOf("Trending", "Live", "Music", "Gaming", "News", "Movies", "Podcasts")
+                .forEach { pref ->
+                    available.firstOrNull { it.equals(pref, ignoreCase = true) }?.let {
+                        if (it !in candidates) candidates += it
+                    }
+                }
+            available
+                .filter {
+                    it.contains("trending", ignoreCase = true) ||
+                        it.contains("live", ignoreCase = true)
+                }
+                .forEach { if (it !in candidates) candidates += it }
+            if (candidates.isEmpty()) {
+                candidates += listOf("Trending", "Live", "Music", "Gaming")
+            }
+
             var lastError: Throwable? = null
             for (id in candidates) {
                 try {
@@ -677,15 +696,33 @@ object NewPipeYouTubeEngine {
                         extractor.initialPage?.items?.filterIsInstance<InfoItem>() ?: emptyList()
                     )
                     if (cards.isNotEmpty()) return@withContext cards
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     lastError = t
                 }
             }
-            throw IOException("NewPipe trending kiosks returned nothing", lastError)
+
+            // Last resort within NewPipe only: its search extractor.
+            try {
+                val cards = search(context, "trending videos")
+                if (cards.isNotEmpty()) return@withContext cards
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                lastError = t
+            }
+
+            throw IOException(
+                "NewPipe feed returned nothing" +
+                    (lastError?.message?.let { ": $it" } ?: ""),
+                lastError
+            )
         }
 
     private fun toCards(items: List<InfoItem>): List<VideoCard> =
         items.mapNotNull { item ->
+          try {
             val s = item as? StreamInfoItem ?: return@mapNotNull null
             val url = s.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val title = s.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -712,6 +749,9 @@ object NewPipeYouTubeEngine {
                 url = url,
                 viewCount = if (s.viewCount > 0) s.viewCount else 0L
             )
+          } catch (t: Throwable) {
+            null
+          }
         }.take(24)
 
     private fun buildResolved(info: StreamInfo, sourceUrl: String): ResolvedMedia {
@@ -915,13 +955,10 @@ object TrendingCache {
 /**
  * Real YouTube trending feed.
  *
- * Sources are tried **one at a time**, each with its own cap inside an
- * overall budget, and only ONE fetch may run at a time (single-flight
- * mutex). Light JSON APIs (Invidious /popular, Piped /trending) go first;
- * Innertube is the fallback. NewPipeExtractor is deliberately NOT used for
- * the startup feed: its kiosk endpoints were deprecated upstream and the
- * heavy HTML parsing is exactly the kind of startup spike that got the app
- * killed on low-end phones.
+ * YouTube content comes from NewPipeExtractor only (product decision):
+ * no third-party Piped/Invidious instances and no hand-rolled Innertube
+ * scraping on the startup path. Only ONE fetch may run at a time
+ * (single-flight mutex), under a hard overall budget.
  *
  * This used to race all four engines in parallel. On low-end phones that
  * meant four simultaneous network downloads + JSON parses, and the losers
@@ -934,7 +971,7 @@ object TrendingCache {
 object TrendingFetcher {
 
     /** Hard cap for the whole fetch: after this the cache/error UI is shown. */
-    private const val OVERALL_TIMEOUT_MS = 30_000L
+    private const val OVERALL_TIMEOUT_MS = 25_000L
 
     /** Serializes fetches: a retry can never stack a second load on the first. */
     private val fetchMutex = Mutex()
@@ -970,15 +1007,9 @@ object TrendingFetcher {
             }
         }
 
-        // Invidious first: its /popular endpoint is a small JSON response
-        // and is tried against several instances with short per-instance
-        // timeouts, so a dead instance costs seconds, not the whole load.
-        // (Previously Piped+InnerTube burned the budget first and the
-        // working Invidious instances were starved of time — the spinner
-        // in the bug report.)
-        val winner = attempt("Invidious", 9_000L) { InvidiousClient.trending() }
-            ?: attempt("Piped", 9_000L) { PipedClient.trending() }
-            ?: attempt("InnerTube", 12_000L) { InnertubeSearch.trending() }
+        // NewPipeExtractor only. Its blocking fetchPage() is bounded by
+        // the shared client's 20 s call timeout, so this always ends.
+        val winner = attempt("NewPipe", 25_000L) { NewPipeYouTubeEngine.trending(context) }
 
         if (!winner.isNullOrEmpty()) {
             TrendingCache.save(context, winner)

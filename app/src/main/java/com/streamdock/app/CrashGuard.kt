@@ -66,14 +66,29 @@ object CrashGuard {
             // Start a fresh marker for this run; markReady() removes it.
             runCatching { startupMarker.writeText(System.currentTimeMillis().toString()) }
 
-            val previous = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
                 try {
                     record(app, error, thread)
                 } catch (ignored: Throwable) {
                     Log.e(TAG, "Could not record crash", error)
                 }
-                previous?.uncaughtException(thread, error)
+                // Re-arm the startup marker so the NEXT launch opens the
+                // plain-view safe-mode screen with the report, instead of
+                // chaining to the system handler which shows the dead-end
+                // "keeps stopping" dialog on every single launch. Then die
+                // quietly ourselves.
+                try {
+                    File(app.filesDir, FILE_STARTUP)
+                        .writeText(System.currentTimeMillis().toString())
+                } catch (ignored: Throwable) {
+                    // Best effort only.
+                }
+                try {
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                } catch (ignored: Throwable) {
+                    // Fall through to exitProcess below.
+                }
+                kotlin.system.exitProcess(0)
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Crash guard installation failed", t)

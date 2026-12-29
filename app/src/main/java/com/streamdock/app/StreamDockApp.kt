@@ -31,7 +31,7 @@ class StreamDockApp : Application(), ImageLoaderFactory {
         try {
             NewPipe.init(OkHttpDownloader(HttpClients.client))
         } catch (t: Throwable) {
-            Log.w(TAG, "NewPipeExtractor init failed; YouTube will fall back to yt-dlp", t)
+            Log.w(TAG, "NewPipeExtractor init failed; YouTube features will report the error in-app", t)
         }
 
         // Small JSON read from SharedPreferences.
@@ -55,22 +55,35 @@ class StreamDockApp : Application(), ImageLoaderFactory {
      * Thumbnails are the only bitmaps in the app, and phones with 2 GB of RAM
      * cannot afford Coil's default caches. Cap them and use 16-bit bitmaps.
      */
-    override fun newImageLoader(): ImageLoader =
-        ImageLoader.Builder(this)
-            .memoryCache {
-                MemoryCache.Builder(this)
-                    .maxSizePercent(0.12)
-                    .build()
-            }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(cacheDir.resolve("thumbs"))
-                    .maxSizeBytes(48L * 1024 * 1024)
-                    .build()
-            }
-            .allowRgb565(true)
-            .crossfade(false)
-            .build()
+    override fun newImageLoader(): ImageLoader {
+        // Fully defensive: this runs lazily on the first thumbnail, i.e.
+        // exactly when content loads. Any failure here (cache dir missing,
+        // storage unavailable, OEM quirk) must degrade to Coil defaults,
+        // never crash the app at feed-load time.
+        return try {
+            ImageLoader.Builder(this)
+                .memoryCache {
+                    MemoryCache.Builder(this)
+                        .maxSizePercent(0.12)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory((cacheDir ?: filesDir).resolve("thumbs"))
+                        .maxSizeBytes(48L * 1024 * 1024)
+                        .build()
+                }
+                .allowRgb565(true)
+                .crossfade(false)
+                .build()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Custom image loader failed; using Coil defaults", t)
+            ImageLoader.Builder(applicationContext)
+                .allowRgb565(true)
+                .crossfade(false)
+                .build()
+        }
+    }
 
     companion object {
         private const val TAG = "StreamDockApp"
