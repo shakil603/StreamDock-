@@ -65,7 +65,7 @@ jobs:
         run: |
           chmod +x android/gradlew
           set +e
-          ./android/gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/streamdock-gradle.log
+          (cd android && ./gradlew assembleDebug --no-daemon --stacktrace) 2>&1 | tee /tmp/streamdock-gradle.log
           build_status=${PIPESTATUS[0]}
           if [ "$build_status" -ne 0 ]; then
             echo "Gradle failed with exit code $build_status; showing relevant diagnostics:"
