@@ -50,6 +50,7 @@ import java.util.Locale
 @Composable
 fun LibraryScreen(
     items: List<LibraryItem>,
+    onPlay: (LibraryItem) -> Unit,
     onOpen: (LibraryItem) -> Unit,
     onDelete: (LibraryItem) -> Unit,
     onBrowse: () -> Unit
@@ -116,6 +117,7 @@ fun LibraryScreen(
                 items(items, key = { it.uri + it.dateAddedMs }) { item ->
                     LibraryRow(
                         item = item,
+                        onPlay = { onPlay(item) },
                         onOpen = { onOpen(item) },
                         onDelete = { pendingDelete = item }
                     )
@@ -154,15 +156,26 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun LibraryRow(item: LibraryItem, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun LibraryRow(
+    item: LibraryItem,
+    onPlay: (LibraryItem) -> Unit,
+    onOpen: (LibraryItem) -> Unit,
+    onDelete: () -> Unit
+) {
     val shape = RoundedCornerShape(18.dp)
+    val isVideo = item.mime.startsWith("video/") ||
+        item.ext.lowercase(Locale.US) in setOf("mp4", "webm", "mkv", "mov", "3gp")
+    // Videos play in-app; audio (and anything else) opens externally.
+    fun playOrOpen() {
+        if (isVideo) onPlay(item) else onOpen(item)
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .shadow(2.dp, shape)
             .clip(shape)
             .background(Color.White)
-            .clickable { onOpen() }
+            .clickable { playOrOpen() }
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -222,13 +235,13 @@ private fun LibraryRow(item: LibraryItem, onOpen: () -> Unit, onDelete: () -> Un
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                "Open",
+                if (isVideo) "Play" else "Open",
                 color = SDColors.BrandRed,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onOpen() }
+                    .clickable { playOrOpen() }
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             )
             Box(
@@ -333,7 +346,7 @@ fun MeScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "NewPipeExtractor only • no Python fallback",
+                        "NewPipeExtractor first • yt-dlp fallback if YouTube streams are unavailable",
                         color = SDColors.GrayText,
                         fontSize = 12.5.sp
                     )
@@ -462,8 +475,8 @@ fun MeScreen(
             AboutRow("Chaquopy (MIT)") { onOpenUrl("https://github.com/chaquo/chaquopy") }
             Spacer(Modifier.height(10.dp))
             Text(
-                "StreamDock is free and open source. YouTube uses NewPipeExtractor (GPL-3.0); " +
-                    "other platforms use yt-dlp (Python, via Chaquopy). " +
+                "StreamDock is free and open source. YouTube uses NewPipeExtractor (GPL-3.0) " +
+                    "first, with yt-dlp as a fallback; other platforms use yt-dlp (Python, via Chaquopy). " +
                     "Please download only content you own or that is free to share.",
                 color = SDColors.LightGray,
                 fontSize = 12.sp,

@@ -159,6 +159,26 @@ jobs:
             exit "$BUILD_EXIT"
           fi
 
+      # Diagnostic only (never blocks the APK): runs the live YouTube
+      # extractor smoke test against the exact video from the bug report
+      # ("Could not get any stream" for a public video). Requires network
+      # access to YouTube from the runner; failures are logged so a
+      # future extractor/client breakage shows up here first. YouTube
+      # bot-checks datacenter IPs, in which case the test reports
+      # SMOKE_INCONCLUSIVE/skipped instead of failing (see the test).
+      # --no-daemon --no-parallel: the unit-test friend-paths evaluation
+      # otherwise trips a Gradle state-lock error in this project.
+      - name: YouTube extractor smoke test (diagnostic)
+        continue-on-error: true
+        run: |
+          set +e
+          ./gradlew --no-daemon --no-parallel :app:testReleaseUnitTest --tests "com.streamdock.app.ExtractorSmokeTest" --stacktrace 2>&1 | tee /tmp/smoke.log
+          SMOKE_EXIT=${PIPESTATUS[0]}
+          echo "smoke_exit=$SMOKE_EXIT"
+          grep -E "SMOKE|ExtractorSmokeTest|AssertionError|FAILED|failed|Exception|What went wrong|Execution failed|No tests|Sign in|bot|Could not|tests completed" /tmp/smoke.log | head -35 | while IFS= read -r line; do echo "::error::SMOKE: $line"; done || true
+          echo "::error::SMOKE_EXIT=$SMOKE_EXIT"
+          exit "$SMOKE_EXIT"
+
       # Regression guard for the Android < 13 (API 33) extraction crash:
       # NewPipeExtractor calls URLDecoder.decode(String, Charset), which
       # only the desugar_jdk_libs_nio artifact backports. If the plain

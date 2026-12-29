@@ -60,7 +60,7 @@ data class DownloadOption(
     val audioUrl: String? = null
 )
 
-/** Everything the options sheet needs after a link/title was resolved. */
+/** Everything the options (detail) sheet needs after a link was resolved. */
 data class ResolvedMedia(
     val title: String,
     val uploader: String,
@@ -69,7 +69,22 @@ data class ResolvedMedia(
     val viewsText: String,
     val platformLabel: String,
     val sourceUrl: String,
-    val options: List<DownloadOption>
+    val options: List<DownloadOption>,
+    /**
+     * Full plain-text description of the video/post, exactly as the
+     * source site reports it. Shown in the detail sheet (expandable)
+     * so the title/description are always visible before downloading.
+     * Empty when the extractor did not provide one.
+     */
+    val description: String = "",
+    /** Human-readable upload/publish date from the source, if known. */
+    val uploadDateText: String = "",
+    /**
+     * Which engine actually produced the download options
+     * ("NewPipeExtractor", "yt-dlp (Python)", or the combined fallback
+     * label). Shown in the detail sheet so the source is never faked.
+     */
+    val engineLabel: String = ""
 )
 
 /** Serializable job handed to [DownloadService]. */

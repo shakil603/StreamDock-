@@ -2,7 +2,10 @@ package com.streamdock.app
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import android.widget.MediaController
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,12 +14,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +53,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 
 /** UI state of the resolve/download bottom sheet area. */
@@ -78,11 +86,20 @@ fun OptionsSheet(
     val destination = if (selected?.kind == OptionKind.AUDIO ||
         selected?.mime?.startsWith("audio/") == true
     ) "Music/StreamDock" else "Movies/StreamDock"
-    val engine = if (media.platformLabel.equals("YouTube", ignoreCase = true)) {
-        "NewPipeExtractor"
-    } else {
-        "yt-dlp (Python)"
+    val engine = media.engineLabel.ifBlank {
+        if (media.platformLabel.equals("YouTube", ignoreCase = true)) {
+            "NewPipeExtractor"
+        } else {
+            "yt-dlp (Python)"
+        }
     }
+    // Best in-app playable stream: a progressive file already contains
+    // sound; a video-only stream can still be previewed (muted).
+    val playable = media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
+        ?: media.options.firstOrNull { it.kind != OptionKind.AUDIO }
+    val playableHasSound = playable?.kind == OptionKind.PROGRESSIVE
+    var showPlayer by remember(media.sourceUrl) { mutableStateOf(false) }
+    var descriptionExpanded by remember(media.sourceUrl) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -97,48 +114,120 @@ fun OptionsSheet(
                 .padding(bottom = 30.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
-                if (media.thumbUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = media.thumbUrl,
-                        contentDescription = media.title,
-                        contentScale = ContentScale.Crop,
-                        placeholder = painterResource(R.drawable.thumb_placeholder),
-                        error = painterResource(R.drawable.thumb_placeholder),
-                        modifier = Modifier
-                            .width(118.dp)
-                            .height(72.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                } else {
-                    Box(
-                        Modifier
-                            .width(118.dp)
-                            .height(72.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SDColors.BrandGradient),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        DownloadIcon(Color.White, Modifier.size(26.dp), bold = true)
+                Box(
+                    Modifier
+                        .width(118.dp)
+                        .height(72.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = playable != null) { showPlayer = true }
+                ) {
+                    if (media.thumbUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = media.thumbUrl,
+                            contentDescription = media.title,
+                            contentScale = ContentScale.Crop,
+                            placeholder = painterResource(R.drawable.thumb_placeholder),
+                            error = painterResource(R.drawable.thumb_placeholder),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(SDColors.BrandGradient),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            DownloadIcon(Color.White, Modifier.size(26.dp), bold = true)
+                        }
+                    }
+                    if (playable != null) {
+                        Box(
+                            Modifier
+                                .align(Alignment.Center)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PlayIcon(Color.White, Modifier.size(17.dp))
+                        }
                     }
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        media.title,
-                        color = SDColors.Ink,
-                        fontSize = 15.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    SelectionContainer {
+                        Text(
+                            media.title,
+                            color = SDColors.Ink,
+                            fontSize = 15.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(media.uploader, color = SDColors.GrayText, fontSize = 13.sp, maxLines = 1)
-                    val meta = listOf(media.durationText, media.viewsText)
+                    val meta = listOf(media.durationText, media.viewsText, media.uploadDateText)
                         .filter { it.isNotBlank() }
                         .joinToString(" • ")
                     if (meta.isNotBlank()) {
                         Text(meta, color = SDColors.LightGray, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            if (media.description.isNotBlank()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Description",
+                    color = SDColors.Ink,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                SelectionContainer {
+                    Text(
+                        media.description,
+                        color = SDColors.GrayText,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        maxLines = if (descriptionExpanded) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    if (descriptionExpanded) "Show less" else "Read more",
+                    color = SDColors.BrandRed,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { descriptionExpanded = !descriptionExpanded }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+
+            if (playable != null) {
+                Spacer(Modifier.height(14.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(25.dp))
+                        .border(1.dp, SDColors.BrandRed, RoundedCornerShape(25.dp))
+                        .clickable { showPlayer = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PlayIcon(SDColors.BrandRed, Modifier.size(16.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            if (playableHasSound) "Watch now" else "Watch preview (no sound)",
+                            color = SDColors.BrandRed,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -207,6 +296,158 @@ fun OptionsSheet(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+    }
+
+    if (showPlayer) {
+        playable?.let { option ->
+            VideoPlayerDialog(
+                title = media.title,
+                url = option.videoUrl,
+                hasSound = playableHasSound,
+                sourceUrl = media.sourceUrl,
+                onDismiss = { showPlayer = false }
+            )
+        }
+    }
+}
+
+/**
+ * Full-screen in-app video player (platform VideoView, no extra
+ * dependency). Used for the detail sheet's Watch preview and for
+ * playing downloaded videos from the Library. [url] may be an http(s)
+ * stream URL or a content:// URI of a downloaded file. [sourceUrl],
+ * when given, is the original watch page offered as a fallback if the
+ * stream itself cannot be played in-app.
+ */
+@Composable
+fun VideoPlayerDialog(
+    title: String,
+    url: String,
+    hasSound: Boolean = true,
+    sourceUrl: String? = null,
+    onOpenExternally: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var errorText by remember(url) { mutableStateOf<String?>(null) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title.ifBlank { "Video player" },
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Close",
+                    color = Color.White,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val failure = errorText
+                if (failure != null) {
+                    Column(
+                        Modifier
+                            .align(Alignment.Center)
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            failure,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        if (sourceUrl != null) {
+                            Spacer(Modifier.height(16.dp))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(25.dp))
+                                    .background(SDColors.BrandGradientDiagonal)
+                                    .clickable {
+                                        openUrl(context, sourceUrl)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 22.dp, vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Open in browser",
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                setVideoURI(Uri.parse(url))
+                                setOnErrorListener { _, _, _ ->
+                                    errorText = "This stream could not be played inside the app. " +
+                                        "Try the Download button instead, or open the original page in your browser."
+                                    true
+                                }
+                                setOnPreparedListener { it.start() }
+                                val controller = MediaController(ctx)
+                                controller.setAnchorView(this)
+                                setMediaController(controller)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        onRelease = { view -> view.stopPlayback() }
+                    )
+                }
+            }
+            if (!hasSound) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "This preview has no sound. The Video + Audio download option merges the separate audio track.",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp
+                )
+            }
+            if (onOpenExternally != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Open file in another app",
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            onOpenExternally()
+                            onDismiss()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
         }
     }
 }

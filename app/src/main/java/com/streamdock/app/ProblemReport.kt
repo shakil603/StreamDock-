@@ -62,7 +62,7 @@ object ProblemReport {
                 " | Incremental: ${Build.VERSION.INCREMENTAL.take(60)}",
             "Device: ${Build.MANUFACTURER} ${Build.MODEL}",
             "ABI: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}",
-            "Engines: YouTube=NewPipeExtractor (${initState(NewPipeYouTubeEngine.isInitialized())}); " +
+            "Engines: YouTube=NewPipeExtractor + yt-dlp fallback (${initState(NewPipeYouTubeEngine.isInitialized())} / ${initState(YtDlpEngine.isInitialized())}); " +
                 "other platforms=yt-dlp (Python/Chaquopy) (${initState(YtDlpEngine.isInitialized())})",
             "yt-dlp version: ${YtDlpEngine.cachedVersion() ?: "unknown (not resolved this session)"}",
             "Network: ${networkSummary(context)}",

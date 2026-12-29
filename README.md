@@ -42,19 +42,27 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 
 - **Home** — সার্চ বার, প্ল্যাটফর্ম চিপস এবং NewPipe থেকে আসা real YouTube
   trending cards.
-- **YouTube search** — keyword search একদম **NewPipeExtractor** দিয়ে;
-  yt-dlp, Innertube, Piped বা Invidious fallback ব্যবহার হয় না.
+- **YouTube search** — keyword search **NewPipeExtractor** দিয়ে (web API
+  fallback নেই). YouTube লিংক resolve-এ NewPipe আগে চেষ্টা করে; কোনো stream
+  না পেলে bundled **yt-dlp** fallback ব্যবহার হয় এবং detail sheet-এ
+  কোন engine দিয়ে options এসেছে তা লেখা থাকে.
 - **অন্যান্য প্ল্যাটফর্ম** — Facebook / Instagram / TikTok / X / অন্য supported
   site-এর লিংক paste করুন; extraction একদম **yt-dlp (Python)** দিয়ে,
   Chaquopy-তে অ্যাপের ভেতরেই চলে.
 - **Share to StreamDock** — অন্য অ্যাপ থেকে লিংক share করলেই download option
   খুলবে.
+- **ভিডিও দেখুন (Watch)** — কোনো card বা লিংক খুললে detail sheet-এ আসল
+  **title ও full description** (Read more দিয়ে পুরোটা, long-press করে copy
+  করা যায়) দেখা যায়, আর **Watch now** বাটনে / thumbnail-এ tap করলে
+  ভিডিও অ্যাপের ভেতরেই play হয়. Download করা ভিডিও Library থেকে tap
+  করলেও in-app player-এ play হয় ("Open in another app" option-ও আছে).
 - **কোয়ালিটি অপশন** — With sound (progressive), Video + Audio merge
   (MP4/M4A), এবং Audio only। Merge ফোনেই হয় (MediaMuxer); unsupported
   merge হলে video-only ফাইল silently save করা হয় না, clear error দেখায়.
 - **Download progress** — foreground service + notification, progress/speed,
   cancel সুবিধাসহ.
-- **Library tab** — ডাউনলোড করা ফাইল: Play/Open, Delete. Video যায়
+- **Library tab** — ডাউনলোড করা ফাইল: in-app Play, অন্য অ্যাপে Open, Delete.
+  Video যায়
   `Movies/StreamDock`-এ, Audio যায় `Music/StreamDock`-এ.
 - **Report a problem** — **Me → Report a problem** থেকে সমস্যা লিখে report
   preview দেখুন এবং **Copy report** চাপুন. Error sheet ও failed download-এও
@@ -68,8 +76,8 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 
 | কাজ | Engine |
 |---|---|
-| YouTube link extraction, keyword search ও trending | [**NewPipeExtractor**](https://github.com/TeamNewPipe/NewPipeExtractor) v0.26.1 — NewPipe অ্যাপের নিজস্ব open-source core (GPL-3.0). **শুধু NewPipe**, অন্য engine fallback নেই |
-| অন্যান্য platform (yt-dlp supported site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) 2025.12.8 (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython |
+| YouTube link extraction, keyword search ও trending | [**NewPipeExtractor**](https://github.com/TeamNewPipe/NewPipeExtractor) v0.27.1 — NewPipe অ্যাপের নিজস্ব open-source core (GPL-3.0). Stream না পেলে bundled yt-dlp fallback (detail sheet-এ label-সহ) |
+| অন্যান্য platform (yt-dlp supported site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) 2026.12.12 (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython |
 | File download ও progress | Kotlin + OkHttp; separate audio/video tracks ফোনেই MediaMuxer দিয়ে merge |
 
 ### জানা সীমাবদ্ধতা
@@ -79,9 +87,15 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
   লাগতে পারে.
 - YouTube search/trending NewPipeExtractor-এর ওপর নির্ভরশীল; YouTube বা
   NewPipe request blocked হলে অ্যাপে error দেখাবে এবং **Copy error report**
-  দিয়ে report copied যাবে.
+  দিয়ে report copied যাবে. লিংক extraction-এ NewPipe ব্যর্থ হলে yt-dlp
+  fallback চেষ্টা করে; দুটোই ব্যর্থ হলে আসল দুটো কারণসহ error দেখায়.
 - Home ও Trending স্ক্রিনের cards real NewPipe data থেকে আসে; fixed demo
-  content নেই.
+  content নেই. YouTube ছাড়া অন্য platform chip সিলেক্ট করলে YouTube feed
+  দেখানো হয় না — সেখানে "Paste a link" panel দেখায়, কারণ ওই platform
+  গুলোতে keyword search হয় না (link থেকেই download হয়).
+- CI-তে একটা non-blocking **extractor smoke test** আছে
+  (`ExtractorSmokeTest`, bug-report-এর ঠিক ওই ভিডিওর ওপর live check);
+  YouTube extractor ভাঙলে Actions log-এ সবার আগে ধরা পড়বে.
 
 ---
 
@@ -124,19 +138,19 @@ app/src/main/java/com/streamdock/app/
 ├── LibraryMe.kt         # Library ও Me (engines, help, settings) screens
 ├── Icons.kt             # Canvas দিয়ে হাতে আঁকা icons ও brand marks
 ├── Theme.kt / Models.kt # Design colours ও shared models
-├── Engines.kt           # NewPipeExtractor (YouTube only), yt-dlp engine,
-│                        # and strict platform routing
+├── Engines.kt           # NewPipeExtractor (YouTube first), yt-dlp engine
+│                        # (fallback + other platforms), platform routing
 ├── DownloadEngine.kt    # Foreground service, MediaStore saver, FileProvider,
 │                        # and audio+video muxer
 └── StreamDockApp.kt     # Engine warm-up + library restore
 
-app/src/main/python/streamdock.py # Chaquopy/yt-dlp bridge (non-YouTube only)
+app/src/main/python/streamdock.py # Chaquopy/yt-dlp bridge (fallback + non-YouTube)
 .github/workflows/build-apk.yml   # APK build + artifact upload
 ```
 
 ## লাইসেন্স ও credits
 
 StreamDock free & open source.
-Video extraction: NewPipeExtractor (GPL-3.0, YouTube only) · yt-dlp
-2025.12.8 (Python, Unlicense) via Chaquopy (MIT) · Kotlin/Android components
+Video extraction: NewPipeExtractor v0.27.1 (GPL-3.0) · yt-dlp
+2026.12.12 (Python, Unlicense) via Chaquopy (MIT) · Kotlin/Android components
 (Apache-2.0). অনুগ্রহ করে শুধু নিজের বা free-to-share কনটেন্ট ডাউনলোড করুন.

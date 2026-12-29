@@ -203,6 +203,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var requestSeq by remember { mutableStateOf(0) }
     var showPasteSheet by remember { mutableStateOf(false) }
     var showReportSheet by remember { mutableStateOf(false) }
+    // Library item currently playing in the in-app player dialog.
+    var playingItem by remember { mutableStateOf<LibraryItem?>(null) }
     // Crash captured in a previous session (see CrashReporter). Shown once
     // as a popup so the user can copy/share the report instead of losing
     // it; afterwards it stays available from Me and in future reports.
@@ -510,6 +512,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                             searchFieldKey++
                         },
                         onSeeAll = { tab = Tab.TRENDING },
+                        onPasteLink = { showPasteSheet = true },
                         onCardClick = { resolveResultCard(it) },
                         onCardDownload = { resolveResultCard(it) }
                     )
@@ -535,6 +538,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
 
                     Tab.LIBRARY -> LibraryScreen(
                         items = library,
+                        onPlay = { playingItem = it },
                         onOpen = { openLibraryItem(context, it) },
                         onDelete = {
                             DownloadRepository.removeLibrary(context, it)
@@ -665,6 +669,16 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                 onDismiss = { dismissCrashPopup() }
             )
         }
+
+        playingItem?.let { item ->
+            VideoPlayerDialog(
+                title = item.title,
+                url = item.uri,
+                hasSound = true,
+                onOpenExternally = { openLibraryItem(context, item) },
+                onDismiss = { playingItem = null }
+            )
+        }
     }
 }
 
@@ -757,6 +771,7 @@ private fun HomeScreen(
     onSubmitSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onSeeAll: () -> Unit,
+    onPasteLink: () -> Unit,
     onCardClick: (VideoCard) -> Unit,
     onCardDownload: (VideoCard) -> Unit
 ) {
@@ -789,7 +804,13 @@ private fun HomeScreen(
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (showResults) "Results" else "Trending Now",
+                if (showResults) {
+                    "Results"
+                } else if (platform != Platform.YOUTUBE) {
+                    "${platform.label} links"
+                } else {
+                    "Trending Now"
+                },
                 color = SDColors.Ink,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
@@ -806,7 +827,7 @@ private fun HomeScreen(
                         .clickable { onClearSearch() }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
-            } else {
+            } else if (platform == Platform.YOUTUBE) {
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -838,6 +859,18 @@ private fun HomeScreen(
                 Spacer(Modifier.height(14.dp))
                 Text("Searching YouTube…", color = SDColors.GrayText, fontSize = 14.sp)
             }
+        } else if (!showResults && platform != Platform.YOUTUBE) {
+            // Honest panel instead of the YouTube trending grid: keyword
+            // search only exists for YouTube, other platforms work from
+            // a copied post link via yt-dlp.
+            FeedMessage(
+                title = "Paste a ${platform.label} link",
+                message = "StreamDock downloads ${platform.label} posts from a copied link, " +
+                    "not from keyword search. Tap the button below (or the centre download " +
+                    "button) and paste the link of the post you want.",
+                actionLabel = "Paste ${platform.label} link",
+                onAction = onPasteLink
+            )
         } else if (showFeedLoading) {
             Column(
                 Modifier

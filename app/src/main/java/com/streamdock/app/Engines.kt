@@ -11,16 +11,21 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
-import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.Description
+import org.schabi.newpipe.extractor.stream.StreamExtractor
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 /** Shared HTTP clients. */
 object HttpClients {
@@ -233,6 +238,8 @@ object YtDlpEngine {
         val durationText = Formatters.formatDuration(json.optLong("duration"))
         val viewsText = Formatters.formatCount(json.optLong("view_count"))
         val webpage = json.optString("webpage_url").ifBlank { sourceUrl }
+        val descriptionText = json.optString("description").trim()
+        val uploadDateText = uploadDateTextFromJson(json)
 
         val formats = mutableListOf<Fmt>()
         val arr = json.optJSONArray("formats")
@@ -454,8 +461,33 @@ object YtDlpEngine {
             viewsText = viewsText,
             platformLabel = UrlUtils.platformLabelFor(webpage),
             sourceUrl = webpage,
-            options = options
+            options = options,
+            description = descriptionText,
+            uploadDateText = uploadDateText,
+            engineLabel = "yt-dlp (Python)"
         )
+    }
+
+    /** "20231114" (upload_date) or epoch seconds (timestamp) -> "14 Nov 2023". */
+    private fun uploadDateTextFromJson(json: JSONObject): String {
+        val timestamp = json.optLong("timestamp")
+        if (timestamp > 0L) {
+            return try {
+                SimpleDateFormat("d MMM yyyy", Locale.US).format(Date(timestamp * 1000L))
+            } catch (t: Throwable) {
+                ""
+            }
+        }
+        val raw = json.optString("upload_date").trim()
+        if (raw.length != 8) return ""
+        return try {
+            val parsed = SimpleDateFormat("yyyyMMdd", Locale.US).apply {
+                isLenient = false
+            }.parse(raw) ?: return ""
+            SimpleDateFormat("d MMM yyyy", Locale.US).format(parsed)
+        } catch (t: Throwable) {
+            ""
+        }
     }
 
     private fun friendlyError(raw: String): String {
@@ -518,7 +550,8 @@ object YtDlpEngine {
  * YouTube engine: NewPipeExtractor (the open-source core of the NewPipe
  * app). Resolves a YouTube watch URL into concrete stream URLs; separate
  * video-only/audio-only pairs are merged on-device with MediaMuxer, like
- * the yt-dlp path. Used for YouTube links only.
+ * the yt-dlp path. YouTube links use this engine first; if it returns no
+ * downloadable streams, resolve() falls back to yt-dlp (see below).
  */
 object NewPipeYouTubeEngine {
 
@@ -544,13 +577,70 @@ object NewPipeYouTubeEngine {
     suspend fun resolve(context: Context, url: String): ResolvedMedia =
         withContext(Dispatchers.IO) {
             init(context)
-            val info = try {
-                StreamInfo.getInfo(url)
+            val problems = mutableListOf<String>()
+            var metadata: FetchedMetadata? = null
+            try {
+                // NOTE: deliberately NOT StreamInfo.getInfo(url). That helper
+                // throws a generic "Could not get any stream..." error (and
+                // loses the video title/description with it) whenever the
+                // extractor returns no stream lists, which is exactly the
+                // failure users hit when YouTube rejects the extractor's
+                // player client. Going through StreamExtractor directly
+                // keeps the metadata and lets each stream list fail (or
+                // succeed) independently, with the real cause logged.
+                val extractor = ServiceList.YouTube.getStreamExtractor(url)
+                extractor.fetchPage()
+                val fetched = fetchMetadata(extractor)
+                metadata = fetched
+                val resolved = buildResolved(
+                    metadata = fetched,
+                    sourceUrl = url,
+                    videoStreams = streamListOrEmpty("video streams", problems) {
+                        extractor.videoStreams
+                    },
+                    audioStreams = streamListOrEmpty("audio streams", problems) {
+                        extractor.audioStreams
+                    },
+                    videoOnlyStreams = streamListOrEmpty("video-only streams", problems) {
+                        extractor.videoOnlyStreams
+                    }
+                )
+                if (resolved.options.isNotEmpty()) {
+                    DiagnosticLog.log(
+                        "newpipe resolve",
+                        "OK: ${resolved.options.size} options (${resolved.title.take(40)})"
+                    )
+                    return@withContext resolved
+                }
+                problems += "NewPipeExtractor found no downloadable streams for this video."
             } catch (t: Throwable) {
                 DiagnosticLog.error("newpipe resolve", t)
-                throw IOException(friendlyError(t), t)
+                problems += friendlyError(t)
             }
-            buildResolved(info, url)
+
+            // Fallback: yt-dlp (bundled Python) often still resolves the
+            // same video when NewPipeExtractor's YouTube client is being
+            // rejected. Metadata already fetched from NewPipe (title,
+            // description, ...) is kept; yt-dlp only supplies the formats.
+            try {
+                val fallback = YtDlpEngine.resolve(context, url)
+                DiagnosticLog.log(
+                    "youtube fallback",
+                    "yt-dlp fallback OK with ${fallback.options.size} options; " +
+                        "NewPipe problems: ${problems.joinToString(" | ").take(160)}"
+                )
+                return@withContext mergeMetadata(metadata, fallback, url)
+            } catch (t: Throwable) {
+                DiagnosticLog.error("youtube fallback", t)
+                val detail = t.message?.takeIf { it.isNotBlank() }
+                    ?: t.javaClass.simpleName
+                throw IOException(
+                    "Couldn't extract this YouTube link. " +
+                        problems.joinToString(" ") +
+                        " yt-dlp fallback also failed: $detail",
+                    t
+                )
+            }
         }
 
     /** Keyword search via NewPipeExtractor's YouTube search extractor. */
@@ -581,13 +671,25 @@ object NewPipeYouTubeEngine {
     suspend fun trending(context: Context): List<VideoCard> =
         withContext(Dispatchers.IO) {
             init(context)
-            val candidates = mutableListOf("Trending")
-            try {
-                ServiceList.YouTube.kioskList.availableKiosks
-                    .filter { it.contains("Trending", ignoreCase = true) }
-                    .forEach { if (it !in candidates) candidates += it }
+            // Kiosk ids are lower-case in current extractor versions
+            // ("trending", "trending_music", ...), so discover them
+            // instead of assuming a capitalised "Trending" id exists.
+            val discovered = try {
+                ServiceList.YouTube.kioskList.availableKiosks.toList()
             } catch (t: Throwable) {
-                // Keep only the literal "Trending" candidate.
+                DiagnosticLog.error("newpipe trending kiosks", t)
+                emptyList()
+            }
+            val candidates = mutableListOf<String>()
+            if ("trending" in discovered) candidates += "trending"
+            discovered
+                .filter { it.contains("trending", ignoreCase = true) }
+                .sorted()
+                .forEach { if (it !in candidates) candidates += it }
+            if (candidates.isEmpty()) {
+                // No trending kiosk discovered: any other kiosk the
+                // service offers beats an empty feed.
+                candidates += discovered.sorted()
             }
             var lastError: Throwable? = null
             for (id in candidates) {
@@ -599,12 +701,110 @@ object NewPipeYouTubeEngine {
                     )
                     if (cards.isNotEmpty()) return@withContext cards
                 } catch (t: Throwable) {
+                    DiagnosticLog.error("newpipe trending ($id)", t)
                     lastError = t
                 }
             }
             lastError?.let { DiagnosticLog.error("newpipe trending", it) }
             throw IOException("NewPipe trending kiosks returned nothing", lastError)
         }
+
+    /** Metadata that stays available even when no stream could be extracted. */
+    private data class FetchedMetadata(
+        val title: String,
+        val uploader: String,
+        val thumbUrl: String,
+        val durationText: String,
+        val viewsText: String,
+        val description: String,
+        val uploadDateText: String
+    )
+
+    private fun fetchMetadata(extractor: StreamExtractor): FetchedMetadata {
+        val title = runCatching { extractor.name }.getOrNull() ?: ""
+        val uploader = runCatching { extractor.uploaderName }.getOrNull() ?: ""
+        val thumb = (runCatching { extractor.thumbnails }.getOrNull() ?: emptyList())
+            .maxByOrNull { it.width * it.height }
+            ?.url
+            ?: ""
+        val durationText = Formatters.formatDuration(
+            runCatching { extractor.length }.getOrDefault(0L)
+        )
+        val viewsText = Formatters.formatCount(
+            runCatching { extractor.viewCount }.getOrDefault(-1L)
+        )
+        val uploadDateText =
+            (runCatching { extractor.textualUploadDate }.getOrNull() ?: "").trim()
+        return FetchedMetadata(
+            title = title,
+            uploader = uploader,
+            thumbUrl = thumb,
+            durationText = durationText,
+            viewsText = viewsText,
+            description = plainDescriptionText(extractor),
+            uploadDateText = uploadDateText
+        )
+    }
+
+    /**
+     * The extractor's Description (a Java record in extractor 0.27) as
+     * plain text. HTML descriptions are converted with android.text.Html;
+     * anything unexpected falls back to stripping tags with a regex, and
+     * ultimately to "" - a missing description must never fail a resolve
+     * that otherwise succeeded.
+     */
+    private fun plainDescriptionText(extractor: StreamExtractor): String {
+        val description: Description = runCatching { extractor.description }
+            .getOrDefault(Description.EMPTY_DESCRIPTION)
+        val raw = description.content().trim()
+        if (raw.isEmpty()) return ""
+        val plain = if (description.type() == Description.Type.HTML) {
+            try {
+                android.text.Html.fromHtml(raw, android.text.Html.FROM_HTML_MODE_COMPACT)
+                    .toString()
+            } catch (t: Throwable) {
+                Regex("<[^>]+>").replace(raw, " ")
+            }
+        } else {
+            raw
+        }
+        return plain.replace(Regex("\n{3,}"), "\n\n").trim()
+    }
+
+    private fun <T> streamListOrEmpty(
+        label: String,
+        problems: MutableList<String>,
+        block: () -> List<T>
+    ): List<T> = try {
+        block()
+    } catch (t: Throwable) {
+        DiagnosticLog.error("newpipe $label", t)
+        problems += "$label unavailable (${t.javaClass.simpleName}: ${t.message ?: "no details"})."
+        emptyList()
+    }
+
+    private fun mergeMetadata(
+        metadata: FetchedMetadata?,
+        fallback: ResolvedMedia,
+        sourceUrl: String
+    ): ResolvedMedia {
+        if (metadata == null) return fallback
+        return fallback.copy(
+            title = metadata.title.ifBlank { fallback.title },
+            uploader = metadata.uploader.ifBlank { fallback.uploader },
+            thumbUrl = metadata.thumbUrl.ifBlank { fallback.thumbUrl },
+            durationText = metadata.durationText.ifBlank { fallback.durationText },
+            viewsText = metadata.viewsText.ifBlank { fallback.viewsText },
+            description = metadata.description.ifBlank { fallback.description },
+            uploadDateText = metadata.uploadDateText.ifBlank { fallback.uploadDateText },
+            sourceUrl = sourceUrl,
+            engineLabel = if (metadata.title.isNotBlank() || metadata.description.isNotBlank()) {
+                "NewPipeExtractor + yt-dlp fallback"
+            } else {
+                fallback.engineLabel
+            }
+        )
+    }
 
     private fun toCards(items: List<InfoItem>): List<VideoCard> =
         items.mapNotNull { item ->
@@ -628,17 +828,20 @@ object NewPipeYouTubeEngine {
             )
         }.take(24)
 
-    private fun buildResolved(info: StreamInfo, sourceUrl: String): ResolvedMedia {
-        val title = info.name.ifBlank { "Untitled video" }
-        val uploader = info.uploaderName.ifBlank { "YouTube" }
-        val thumb = info.thumbnails
-            .maxByOrNull { it.width * it.height }
-            ?.url
-            ?: ""
-        val durationText = Formatters.formatDuration(info.duration)
-        val viewsText = Formatters.formatCount(info.viewCount)
+    private fun buildResolved(
+        metadata: FetchedMetadata,
+        sourceUrl: String,
+        videoStreams: List<VideoStream>,
+        audioStreams: List<AudioStream>,
+        videoOnlyStreams: List<VideoStream>
+    ): ResolvedMedia {
+        val title = metadata.title.ifBlank { "Untitled video" }
+        val uploader = metadata.uploader.ifBlank { "YouTube" }
+        val thumb = metadata.thumbUrl
+        val durationText = metadata.durationText
+        val viewsText = metadata.viewsText
 
-        val progressiveOptions = info.videoStreams
+        val progressiveOptions = videoStreams
             .filter { !it.isVideoOnly && it.isUrl }
             .filter {
                 val suf = it.format?.suffix
@@ -661,13 +864,13 @@ object NewPipeYouTubeEngine {
                 )
             }
 
-        val bestM4a = info.audioStreams
+        val bestM4a = audioStreams
             .filter { it.isUrl && it.format?.suffix == "m4a" }
             .maxByOrNull { it.averageBitrate }
         val mergedOptions = if (bestM4a != null) {
             val audioUrl = bestM4a.content?.takeIf { it.startsWith("http") }
             if (audioUrl != null) {
-                info.videoOnlyStreams
+                videoOnlyStreams
                     .filter { it.isUrl && it.format?.suffix == "mp4" }
                     .distinctBy { it.height }
                     .sortedByDescending { it.height }
@@ -698,7 +901,7 @@ object NewPipeYouTubeEngine {
             emptyList()
         }
 
-        val audioOptions = info.audioStreams
+        val audioOptions = audioStreams
             .filter {
                 val suf = it.format?.suffix
                 suf != null && suf in setOf("m4a", "mp3", "opus", "webm", "ogg")
@@ -724,7 +927,7 @@ object NewPipeYouTubeEngine {
         // only when the MP4+M4A pair is unavailable.
         val webmMergedOptions: List<DownloadOption> =
             if (mergedOptions.isEmpty() && Build.VERSION.SDK_INT >= 29) {
-                val webmAudioUrl = info.audioStreams
+                val webmAudioUrl = audioStreams
                     .filter {
                         val suffix = it.format?.suffix
                         it.isUrl && (suffix == "webm" || suffix == "opus")
@@ -733,7 +936,7 @@ object NewPipeYouTubeEngine {
                     ?.content
                     ?.takeIf { it.startsWith("http") }
                 if (webmAudioUrl != null) {
-                    info.videoOnlyStreams
+                    videoOnlyStreams
                         .filter { it.isUrl && it.format?.suffix == "webm" }
                         .distinctBy { it.height }
                         .sortedByDescending { it.height }
@@ -768,7 +971,7 @@ object NewPipeYouTubeEngine {
             if (progressiveOptions.isEmpty() && mergedOptions.isEmpty() &&
                 webmMergedOptions.isEmpty()
             ) {
-                info.videoOnlyStreams
+                videoOnlyStreams
                     .filter { it.isUrl }
                     .filter {
                         val suf = it.format?.suffix
@@ -801,12 +1004,8 @@ object NewPipeYouTubeEngine {
 
         val options = progressiveOptions + mergedOptions + webmMergedOptions +
             videoOnlyOptions + audioOptions
-        if (options.isEmpty()) {
-            throw IOException(
-                "NewPipeExtractor found no downloadable streams for this video " +
-                    "(it may be age-restricted or unavailable)."
-            )
-        }
+        // An empty list is NOT an exception here: resolve() falls back to
+        // yt-dlp and merges this metadata with the fallback's formats.
 
         return ResolvedMedia(
             title = title,
@@ -816,7 +1015,10 @@ object NewPipeYouTubeEngine {
             viewsText = viewsText,
             platformLabel = "YouTube",
             sourceUrl = sourceUrl,
-            options = options
+            options = options,
+            description = metadata.description,
+            uploadDateText = metadata.uploadDateText,
+            engineLabel = "NewPipeExtractor"
         )
     }
 
@@ -853,14 +1055,19 @@ object NewPipeYouTubeEngine {
                 "This Android version can't run the YouTube extractor in this build " +
                     "(missing system method). Please update StreamDock and try again."
 
+            raw.contains("Could not get any stream", ignoreCase = true) ->
+                "YouTube returned no downloadable streams for this video " +
+                    "(its player client may currently be rejected)."
+
             else -> raw.take(280).ifBlank { "NewPipeExtractor could not process this link." }
         }
     }
 }
 
 /**
- * YouTube-only trending feed. NewPipeExtractor is deliberately the only
- * engine used for YouTube search, trending and link extraction.
+ * YouTube trending feed via NewPipeExtractor kiosks. (Link extraction
+ * additionally falls back to yt-dlp when NewPipe returns no streams;
+ * search/trending stay on NewPipeExtractor.)
  */
 object TrendingFetcher {
     suspend fun fetchTrending(context: Context): List<VideoCard> =
@@ -869,12 +1076,13 @@ object TrendingFetcher {
 
 /**
  * Routes a pasted link to exactly one engine:
- * - YouTube -> NewPipeExtractor only (no yt-dlp or web-API fallback)
+ * - YouTube -> NewPipeExtractor first, yt-dlp fallback only when
+ *   NewPipeExtractor returns no downloadable streams
  * - every other platform -> yt-dlp running as Python through Chaquopy
  *
- * Keeping the routes separate makes failures predictable and ensures a
- * non-YouTube site never silently falls back to a different extraction
- * service.
+ * Keeping the routes separate makes failures predictable. The YouTube
+ * yt-dlp fallback is explicit and logged in the in-app log (and labelled
+ * in the detail sheet), never a silent different service.
  */
 object EngineResolver {
     suspend fun resolveLink(context: Context, rawUrl: String): ResolvedMedia {
