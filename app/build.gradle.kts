@@ -27,12 +27,15 @@ android {
         applicationId = "com.streamdock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.3"
-        // Python (Chaquopy) is built per-ABI at build time; arm64-v8a covers
-        // virtually every modern phone, x86_64 covers emulators.
+        versionCode = 6
+        versionName = "1.1.4"
+        // Python (Chaquopy) is built per-ABI at build time. arm64-v8a covers
+        // virtually every modern phone, x86_64 covers emulators, and
+        // armeabi-v7a covers older 32-bit phones (many budget devices on
+        // Android 8-11). Without armeabi-v7a the APK refuses to install on
+        // those phones at all ("App not installed").
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
