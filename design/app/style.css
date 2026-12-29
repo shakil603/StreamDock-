@@ -181,3 +181,42 @@ body{
 .pad{padding:0 14px}
 .muted{color:var(--muted)}
 .center-note{text-align:center;color:var(--muted);font-size:13px;padding:40px 24px}
+
+
+/* =========================================================
+   App-shell + resilience states
+   (fixes: edge-to-edge layout inside the Android WebView,
+    endless "Loading trending videos…", crash-like blank UI)
+   ========================================================= */
+
+/* --- when running inside the installed app: no fake phone frame --- */
+body.app{display:block;background:#fff;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+body.app input,body.app textarea{-webkit-user-select:auto;user-select:auto}
+body.app .phone{
+  width:100%;max-width:none;height:100dvh;max-height:none;
+  border:0;border-radius:0;box-shadow:none;
+  padding-bottom:env(safe-area-inset-bottom);
+}
+body.app .statusbar{display:none}
+body.app .head{padding-top:calc(8px + env(safe-area-inset-top))}
+body.app .profile-head{padding-top:calc(24px + env(safe-area-inset-top))}
+
+/* --- loading (skeleton) --- */
+.loader{display:flex;flex-direction:column;align-items:center;gap:12px;padding:44px 24px 18px;color:var(--muted);font-size:13px;font-weight:600}
+.spinner{width:26px;height:26px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--brand1);animation:sd-spin .8s linear infinite}
+@keyframes sd-spin{to{transform:rotate(360deg)}}
+.skel{height:132px;border-radius:var(--radius);background:linear-gradient(90deg,#f2f3f6 25%,#e9ebef 37%,#f2f3f6 63%);background-size:400% 100%;animation:sd-shimmer 1.2s ease-in-out infinite}
+@keyframes sd-shimmer{0%{background-position:100% 0}100%{background-position:0 0}}
+
+/* --- error / retry card --- */
+.errbox{margin:40px 18px;text-align:center;background:var(--bg-2);border-radius:var(--radius);padding:26px 20px}
+.errbox .ei{font-size:30px;line-height:1}
+.errbox h4{margin:10px 0 4px;font-size:15px}
+.errbox p{margin:0 0 16px;font-size:12.5px;color:var(--muted);line-height:1.55}
+.errbox .btn-grad{padding:11px 22px}
+
+/* --- fatal fallback (only if boot itself fails) --- */
+.fatal{position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:32px;text-align:center;background:#fff;color:#1b1d22;font-family:"Segoe UI",Roboto,system-ui,sans-serif}
+.fatal h3{margin:0;font-size:17px}
+.fatal p{margin:0;font-size:13px;color:#8a8f99;line-height:1.55}
+.fatal button{margin-top:8px;border:0;border-radius:12px;padding:12px 26px;font-size:14px;font-weight:700;color:#fff;background:linear-gradient(135deg,#FF2D55,#FF6A3D)}
