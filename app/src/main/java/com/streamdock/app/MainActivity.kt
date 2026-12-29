@@ -92,8 +92,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
-/** Hard backstop for the trending loader (the fetcher stops at 20 s). */
-private const val FEED_TIMEOUT_MS = 25_000L
+/** Hard backstop for the trending loader (the fetcher stops at 30 s). */
+private const val FEED_TIMEOUT_MS = 35_000L
 
 class MainActivity : ComponentActivity() {
 
@@ -387,12 +387,14 @@ fun StreamDockRoot(sharedText: String?, onSharedConsumed: () -> Unit) {
         // NOTE: deliberately no yt-dlp/Python attempt here. Starting the
         // embedded CPython interpreter in the middle of a search is a native
         // memory spike that can kill the whole app on low-end phones — the
-        // "kicked out while loading content" report. Search uses only
-        // pure-Kotlin engines whose failures are normal catchable exceptions.
-        attempt("NewPipe") { NewPipeYouTubeEngine.search(context, query) }?.let { return it }
-        attempt("InnerTube") { InnertubeSearch.search(query) }?.let { return it }
-        attempt("Piped") { PipedClient.search(query) }?.let { return it }
+        // "kicked out while loading content" report. Light JSON APIs go
+        // first (fast, cancellable, short per-instance timeouts); the heavy
+        // NewPipeExtractor HTML parser is only a last resort because its
+        // blocking fetches cannot be cancelled mid-flight.
         attempt("Invidious") { InvidiousClient.search(query) }?.let { return it }
+        attempt("Piped") { PipedClient.search(query) }?.let { return it }
+        attempt("InnerTube") { InnertubeSearch.search(query) }?.let { return it }
+        attempt("NewPipe") { NewPipeYouTubeEngine.search(context, query) }?.let { return it }
 
         throw IOException(
             "Search failed on all engines (${failures.joinToString("; ").take(280)})"

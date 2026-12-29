@@ -70,7 +70,7 @@ object HttpClients {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(35, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -108,6 +108,71 @@ internal suspend fun okhttpExecute(
                 cont.resume(response)
             } else {
                 response.close()
+            }
+        }
+    })
+}
+
+/**
+ * Enqueues a call and reads at most [limitBytes] of the body on OkHttp's own
+ * dispatcher thread. Cancellation cancels the underlying call even while the
+ * body is still downloading (unlike reading `resp.body.string()` after the
+ * headers arrive, which coroutine cancellation cannot interrupt). This is
+ * what lets per-instance timeouts actually move on to the next healthy
+ * instance instead of waiting for a dead one.
+ */
+internal suspend fun okhttpExecuteText(
+    request: okhttp3.Request,
+    client: OkHttpClient,
+    limitBytes: Long = 3_000_000L
+): String = suspendCancellableCoroutine { cont ->
+    val call = client.newCall(request)
+    cont.invokeOnCancellation {
+        try {
+            call.cancel()
+        } catch (ignored: Throwable) {
+            // Already finished; nothing to cancel.
+        }
+    }
+    call.enqueue(object : okhttp3.Callback {
+        override fun onFailure(call: okhttp3.Call, e: IOException) {
+            if (cont.isActive) cont.resumeWithException(e)
+        }
+
+        override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+            response.use { resp ->
+                if (!cont.isActive) return
+                if (!resp.isSuccessful) {
+                    cont.resumeWithException(IOException("HTTP ${resp.code}"))
+                    return
+                }
+                val body = resp.body
+                if (body == null) {
+                    cont.resumeWithException(IOException("HTTP ${resp.code} (empty body)"))
+                    return
+                }
+                try {
+                    val source = body.source()
+                    val buffer = okio.Buffer()
+                    var total = 0L
+                    while (total < limitBytes) {
+                        val read = source.read(buffer, minOf(16_384L, limitBytes - total))
+                        if (read == -1L) break
+                        total += read
+                    }
+                    if (total >= limitBytes && source.exhausted().not()) {
+                        // The `exhausted()` probe consumed nothing extra beyond
+                        // the buffered reader; a body exactly at the limit is
+                        // vanishingly unlikely for these JSON APIs.
+                        if (buffer.size > 0L) {
+                            cont.resumeWithException(IOException("Response too large"))
+                            return
+                        }
+                    }
+                    if (cont.isActive) cont.resume(buffer.readUtf8())
+                } catch (e: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
             }
         }
     })
@@ -850,9 +915,13 @@ object TrendingCache {
 /**
  * Real YouTube trending feed.
  *
- * Sources are tried **one at a time** (light JSON APIs first, the heavy
- * Innertube/NewPipe parsers last), each with its own cap inside an overall
- * budget, and only ONE fetch may run at a time (single-flight mutex).
+ * Sources are tried **one at a time**, each with its own cap inside an
+ * overall budget, and only ONE fetch may run at a time (single-flight
+ * mutex). Light JSON APIs (Invidious /popular, Piped /trending) go first;
+ * Innertube is the fallback. NewPipeExtractor is deliberately NOT used for
+ * the startup feed: its kiosk endpoints were deprecated upstream and the
+ * heavy HTML parsing is exactly the kind of startup spike that got the app
+ * killed on low-end phones.
  *
  * This used to race all four engines in parallel. On low-end phones that
  * meant four simultaneous network downloads + JSON parses, and the losers
@@ -865,7 +934,7 @@ object TrendingCache {
 object TrendingFetcher {
 
     /** Hard cap for the whole fetch: after this the cache/error UI is shown. */
-    private const val OVERALL_TIMEOUT_MS = 20_000L
+    private const val OVERALL_TIMEOUT_MS = 30_000L
 
     /** Serializes fetches: a retry can never stack a second load on the first. */
     private val fetchMutex = Mutex()
@@ -901,10 +970,15 @@ object TrendingFetcher {
             }
         }
 
-        val winner = attempt("Piped", 6_000L) { PipedClient.trending() }
-            ?: attempt("InnerTube", 10_000L) { InnertubeSearch.trending() }
-            ?: attempt("Invidious", 6_000L) { InvidiousClient.trending() }
-            ?: attempt("NewPipe", 8_000L) { NewPipeYouTubeEngine.trending(context) }
+        // Invidious first: its /popular endpoint is a small JSON response
+        // and is tried against several instances with short per-instance
+        // timeouts, so a dead instance costs seconds, not the whole load.
+        // (Previously Piped+InnerTube burned the budget first and the
+        // working Invidious instances were starved of time — the spinner
+        // in the bug report.)
+        val winner = attempt("Invidious", 9_000L) { InvidiousClient.trending() }
+            ?: attempt("Piped", 9_000L) { PipedClient.trending() }
+            ?: attempt("InnerTube", 12_000L) { InnertubeSearch.trending() }
 
         if (!winner.isNullOrEmpty()) {
             TrendingCache.save(context, winner)
@@ -977,11 +1051,44 @@ object InnertubeSearch {
     @Volatile
     private var lastVisitorAttemptMs: Long = 0L
 
-    suspend fun search(query: String): List<VideoCard> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String): List<VideoCard> = searchInternal(query, params = null)
+
+    private suspend fun searchInternal(query: String, params: String?): List<VideoCard> =
+        withContext(Dispatchers.IO) {
+            val failures = mutableListOf<String>()
+            for (profile in profiles) {
+                try {
+                    val root = baseRoot(profile).put("query", query)
+                    params?.takeIf { it.isNotBlank() }?.let { root.put("params", it) }
+                    val cards = parseCards(postRaw(profile, "search", root))
+                    if (cards.isNotEmpty()) return@withContext cards
+                    failures += "${profile.label}: empty"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    failures += "${profile.label}: ${shortError(t)}"
+                }
+            }
+            throw IOException(
+                "YouTube search failed (${failures.joinToString("; ").take(280)}). " +
+                    "Check your connection and try again."
+            )
+        }
+
+    suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
+        // YouTube retired the FEtrending browse feed in 2025 (every client
+        // now gets HTTP 400 / an empty home redirect), so "trending" is
+        // derived the way current clients do it: a search filtered to
+        // videos uploaded this week and sorted by popularity
+        // (params CAMSBAgDEAE = popularity + this-week + videos), seeded
+        // with a ubiquitous stop-word. The FEhome browse feed is the
+        // per-profile fallback.
         val failures = mutableListOf<String>()
         for (profile in profiles) {
             try {
-                val root = baseRoot(profile).put("query", query)
+                val root = baseRoot(profile)
+                    .put("query", "the")
+                    .put("params", "CAMSBAgDEAE=")
                 val cards = parseCards(postRaw(profile, "search", root))
                 if (cards.isNotEmpty()) return@withContext cards
                 failures += "${profile.label}: empty"
@@ -990,56 +1097,22 @@ object InnertubeSearch {
             } catch (t: Throwable) {
                 failures += "${profile.label}: ${shortError(t)}"
             }
-        }
-        throw IOException(
-            "YouTube search failed (${failures.joinToString("; ").take(280)}). " +
-                "Check your connection and try again."
-        )
-    }
 
-    suspend fun trending(): List<VideoCard> = withContext(Dispatchers.IO) {
-        val failures = mutableListOf<String>()
-        for (profile in profiles) {
             try {
-                val cards = trendingForProfile(profile)
+                val homeRoot = baseRoot(profile).put("browseId", "FEhome")
+                val cards = parseCards(postRaw(profile, "browse", homeRoot))
                 if (cards.isNotEmpty()) return@withContext cards
-                failures += "${profile.label}: empty"
+                failures += "${profile.label} home: empty"
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                failures += "${profile.label}: ${shortError(t)}"
+                failures += "${profile.label} home: ${shortError(t)}"
             }
         }
         throw IOException(
             "YouTube trending failed (${failures.joinToString("; ").take(280)}). " +
                 "Check your connection and try again."
         )
-    }
-
-    private suspend fun trendingForProfile(profile: Profile): List<VideoCard> {
-        try {
-            // yt-dlp flow: resolve the trending URL to its browse endpoint
-            // (browseId + params), then browse that endpoint.
-            val resolveRoot = baseRoot(profile)
-                .put("url", "https://www.youtube.com/feed/trending")
-            val resolved = postRaw(profile, "navigation/resolve_url", resolveRoot)
-            val browseEp = resolved.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")
-            val root = baseRoot(profile)
-            root.put(
-                "browseId",
-                browseEp?.optString("browseId")?.takeIf { it.isNotBlank() } ?: "FEtrending"
-            )
-            browseEp?.optString("params")?.takeIf { it.isNotBlank() }
-                ?.let { root.put("params", it) }
-            val cards = parseCards(postRaw(profile, "browse", root))
-            if (cards.isNotEmpty()) return cards
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            // Fall through to the home feed below.
-        }
-        val homeRoot = baseRoot(profile).put("browseId", "FEhome")
-        return parseCards(postRaw(profile, "browse", homeRoot))
     }
 
     private suspend fun baseRoot(profile: Profile): JSONObject {
@@ -1075,16 +1148,10 @@ object InnertubeSearch {
             .post(root.toString().toRequestBody("application/json".toMediaType()))
         ensureVisitorData()?.let { builder.header("X-Goog-Visitor-Id", it) }
 
-        okhttpExecute(builder.build(), HttpClients.client).use { resp ->
-            val text = resp.body?.string()
-                ?: throw IOException("HTTP ${resp.code} (empty body)")
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code}")
-            }
-            val json = JSONObject(text)
-            captureVisitorData(json)
-            return json
-        }
+        val text = okhttpExecuteText(builder.build(), HttpClients.client, 12_000_000L)
+        val json = JSONObject(text)
+        captureVisitorData(json)
+        return json
     }
 
     private fun parseCards(json: JSONObject): List<VideoCard> {
@@ -1097,12 +1164,14 @@ object InnertubeSearch {
             val node = stack.removeAt(stack.size - 1)
             when (node) {
                 is JSONObject -> {
-                    node.optJSONObject("videoRenderer")?.let { renderer ->
-                        val card = parseRenderer(renderer)
-                        val cardUrl = card?.url
-                        if (card != null && cardUrl != null && !found.containsKey(cardUrl)) {
-                            found[cardUrl] = card
-                        }
+                    val classic = node.optJSONObject("videoRenderer")
+                        ?: node.optJSONObject("gridVideoRenderer")
+                        ?: node.optJSONObject("compactVideoRenderer")
+                    val card = classic?.let { parseRenderer(it) }
+                        ?: node.optJSONObject("lockupViewModel")?.let { parseLockup(it) }
+                    val cardUrl = card?.url
+                    if (card != null && cardUrl != null && !found.containsKey(cardUrl)) {
+                        found[cardUrl] = card
                     }
                     if (found.size >= 24) break
                     val children = mutableListOf<Any>()
@@ -1157,14 +1226,10 @@ object InnertubeSearch {
                     .header("User-Agent", ua)
                     .header("Accept-Language", "en-US,en;q=0.9")
                     .build()
-                okhttpExecute(request, HttpClients.client).use { resp ->
-                    val body = resp.body?.let { readLimited(it) }
-                    if (body != null) {
-                        val match = Regex("\"visitorData\":\"([^\"]+)\"").find(body)
-                        if (match != null) {
-                            visitorData = match.groupValues[1]
-                        }
-                    }
+                val body = okhttpExecuteText(request, HttpClients.client, 4_000_000L)
+                val match = Regex("\"visitorData\":\"([^\"]+)\"").find(body)
+                if (match != null) {
+                    visitorData = match.groupValues[1]
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1174,19 +1239,6 @@ object InnertubeSearch {
             if (visitorData != null) return visitorData
         }
         return visitorData
-    }
-
-    /** Reads a response body up to [limitBytes] instead of loading it all into RAM. */
-    private fun readLimited(body: okhttp3.ResponseBody, limitBytes: Long = 4_000_000L): String {
-        val source = body.source()
-        val buffer = okio.Buffer()
-        var total = 0L
-        while (total < limitBytes) {
-            val read = source.read(buffer, minOf(64_000L, limitBytes - total))
-            if (read == -1L) break
-            total += read
-        }
-        return buffer.readUtf8()
     }
 
     private fun parseRenderer(r: JSONObject): VideoCard? {
@@ -1240,6 +1292,150 @@ object InnertubeSearch {
         )
     }
 
+    /**
+     * Parses the current `lockupViewModel` item layout (home/channel/playlist
+     * feeds). Older code only looked for `videoRenderer` and silently found
+     * zero videos in these responses — the feed "loaded" but stayed empty.
+     * Structure: contentId, metadata.lockupMetadataViewModel.title.content,
+     * metadataRows parts (channel / views / published in any order),
+     * contentImage.thumbnailViewModel.image.sources, duration in the
+     * thumbnail badge overlays.
+     */
+    private fun parseLockup(r: JSONObject): VideoCard? {
+        val id = r.optString("contentId").trim()
+        if (!Regex("""^[A-Za-z0-9_-]{11}$""").matches(id)) return null
+        val type = r.optString("contentType")
+        if (type.isNotBlank() && !type.contains("VIDEO")) return null
+
+        val metadata = r.optJSONObject("metadata")
+        val meta = metadata?.optJSONObject("lockupMetadataViewModel")
+            ?: metadata?.optJSONObject("lockupMetadataView")
+            ?: r.optJSONObject("lockupMetadataViewModel")
+            ?: r.optJSONObject("lockupMetadataView")
+            ?: return null
+        val title = textContent(meta.optJSONObject("title"))?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val metaRoot = meta.optJSONObject("metadata") ?: meta
+        val rows = metaRoot.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
+            ?: metaRoot.optJSONObject("contentMetadataView")?.optJSONArray("metadataRows")
+            ?: meta.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
+            ?: meta.optJSONObject("contentMetadataView")?.optJSONArray("metadataRows")
+
+        val parts = mutableListOf<String>()
+        if (rows != null) {
+            for (i in 0 until rows.length()) {
+                val rowParts = rows.optJSONObject(i)?.optJSONArray("metadataParts") ?: continue
+                for (j in 0 until rowParts.length()) {
+                    val text = textContent(rowParts.optJSONObject(j)?.optJSONObject("text"))
+                    if (!text.isNullOrBlank()) parts += text
+                }
+            }
+        }
+
+        val durationRegex = Regex("""^\d{1,2}:\d{2}(:\d{2})?$""")
+        val views = parts.firstOrNull {
+            val lower = it.lowercase(Locale.US)
+            lower.contains("view") || lower.contains("watching") || lower.contains("waiting")
+        }
+        val published = parts.firstOrNull {
+            val lower = it.lowercase(Locale.US)
+            lower.contains("ago") || lower.contains("streamed") || lower.contains("premier")
+        }
+        val channel = parts.firstOrNull {
+            it != views && it != published && !durationRegex.matches(it.trim())
+        } ?: "YouTube"
+        val viewsLine = listOfNotNull(views, published).joinToString(" • ").ifBlank { "YouTube" }
+
+        val contentImage = r.optJSONObject("contentImage")
+        val sources = contentImage?.optJSONObject("thumbnailViewModel")
+            ?.optJSONObject("image")?.optJSONArray("sources")
+            ?: contentImage?.optJSONObject("collectionThumbnailViewModel")
+                ?.optJSONObject("primaryThumbnail")?.optJSONObject("thumbnailViewModel")
+                ?.optJSONObject("image")?.optJSONArray("sources")
+
+        var thumb = ""
+        if (sources != null && sources.length() > 0) {
+            var bestUrl = ""
+            var bestWidth = -1
+            for (i in 0 until sources.length()) {
+                val entry = sources.optJSONObject(i) ?: continue
+                val entryUrl = entry.optString("url")
+                if (entryUrl.isBlank()) continue
+                val width = entry.optInt("width")
+                if (width in 1..640 && width > bestWidth) {
+                    bestWidth = width
+                    bestUrl = entryUrl
+                }
+            }
+            thumb = bestUrl.ifBlank {
+                sources.optJSONObject(sources.length() - 1)?.optString("url") ?: ""
+            }
+        }
+        if (thumb.isBlank()) {
+            thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+        }
+
+        return VideoCard(
+            title = title,
+            channel = channel,
+            viewsLine = viewsLine,
+            duration = findLockupDuration(contentImage),
+            thumbUrl = thumb,
+            url = "https://www.youtube.com/watch?v=$id",
+            viewCount = parseCountText(views)
+        )
+    }
+
+    private fun textContent(obj: JSONObject?): String? {
+        if (obj == null) return null
+        val content = obj.optString("content")
+        if (content.isNotBlank()) return content.trim()
+        val simple = obj.optString("simpleText")
+        if (simple.isNotBlank()) return simple.trim()
+        val runs = obj.optJSONArray("runs")
+        if (runs != null) {
+            val sb = StringBuilder()
+            for (i in 0 until runs.length()) {
+                sb.append(runs.optJSONObject(i)?.optString("text") ?: "")
+            }
+            val joined = sb.toString().trim()
+            if (joined.isNotBlank()) return joined
+        }
+        val direct = obj.optString("text")
+        return direct.trim().takeIf { it.isNotBlank() }
+    }
+
+    /** Finds the duration badge (e.g. "12:34") inside lockup thumbnail overlays. */
+    private fun findLockupDuration(root: JSONObject?): String {
+        if (root == null) return ""
+        val durationRegex = Regex("""^\d{1,2}:\d{2}(:\d{2})?$""")
+        val stack = mutableListOf<Any>(root)
+        var steps = 0
+        while (stack.isNotEmpty() && steps < 500) {
+            steps++
+            when (val node = stack.removeAt(stack.size - 1)) {
+                is JSONObject -> {
+                    val text = node.optJSONObject("thumbnailBadgeViewModel")?.optString("text")?.trim()
+                    if (!text.isNullOrBlank() && durationRegex.matches(text)) return text
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val value = node.opt(keys.next())
+                        if (value != null) stack += value
+                    }
+                }
+
+                is JSONArray -> {
+                    for (i in node.length() - 1 downTo 0) {
+                        val value = node.opt(i)
+                        if (value != null) stack += value
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
     private fun parseCountText(text: String?): Long {
         if (text.isNullOrBlank()) return 0L
         val cleaned = text.replace(",", "")
@@ -1276,8 +1472,13 @@ object InnertubeSearch {
 object PipedClient {
 
     private val instances = listOf(
-        "https://pipedapi.adminforge.de",
+        "https://api.piped.private.coffee",
         "https://pipedapi.kavin.rocks",
+        "https://pipedapi.adminforge.de",
+        "https://pipedapi.leptons.xyz",
+        "https://pipedapi-libre.kavin.rocks",
+        "https://piped-api.privacy.com.de",
+        "https://api.piped.yt",
         "https://pipedapi.reallyaweso.me"
     )
 
@@ -1301,7 +1502,10 @@ object PipedClient {
         val failures = mutableListOf<String>()
         for (instance in instances) {
             try {
-                val text = getText(path(instance))
+                // Hard per-instance cap: a dead/slow instance must cost
+                // ~3 s, not the whole trending budget.
+                val text = withTimeoutOrNull(3_000L) { getText(path(instance)) }
+                    ?: throw IOException("timeout")
                 val root: Any = if (text.trimStart().startsWith("[")) {
                     JSONArray(text)
                 } else {
@@ -1325,11 +1529,7 @@ object PipedClient {
             .header("User-Agent", HttpClients.USER_AGENT)
             .header("Accept", "application/json")
             .build()
-        return okhttpExecute(request, HttpClients.apiClient).use { resp ->
-            val text = resp.body?.string() ?: throw IOException("HTTP ${resp.code}")
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            text
-        }
+        return okhttpExecuteText(request, HttpClients.apiClient, 3_000_000L)
     }
 
     private fun parseItems(root: Any): List<VideoCard> {
@@ -1366,16 +1566,21 @@ object PipedClient {
 }
 
 /**
- * Invidious (open-source YouTube frontend) public API instances, used as
- * extra search/trending sources after Piped.
+ * Invidious (open-source YouTube frontend) public API instances. This is
+ * the first startup-feed source: /popular is a small JSON response and is
+ * probed across instances with short per-instance timeouts.
  */
 object InvidiousClient {
 
     private val instances = listOf(
-        "https://yewtu.be",
-        "https://invidious.privacyredirect.com",
+        "https://yt.chocolatemoo53.com",
         "https://inv.nadeko.net",
-        "https://invidious.f5.si"
+        "https://invidious.nerdvpn.de",
+        "https://invidious.tiekoetter.com",
+        "https://yewtu.be",
+        "https://yt.artemislena.eu",
+        "https://invidious.flokinet.to",
+        "https://inv.tux.pizza"
     )
 
     suspend fun search(query: String): List<VideoCard> = withContext(Dispatchers.IO) {
@@ -1392,8 +1597,9 @@ object InvidiousClient {
         val failures = mutableListOf<String>()
         for (instance in instances) {
             try {
-                val text = getText(path(instance))
-                val cards = parseItems(JSONArray(text))
+                val text = withTimeoutOrNull(3_000L) { getText(path(instance)) }
+                    ?: throw IOException("timeout")
+                val cards = parseItems(JSONArray(text), instance)
                 if (cards.isNotEmpty()) return cards
                 failures += "$instance: empty"
             } catch (e: CancellationException) {
@@ -1411,14 +1617,10 @@ object InvidiousClient {
             .header("User-Agent", HttpClients.USER_AGENT)
             .header("Accept", "application/json")
             .build()
-        return okhttpExecute(request, HttpClients.apiClient).use { resp ->
-            val text = resp.body?.string() ?: throw IOException("HTTP ${resp.code}")
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            text
-        }
+        return okhttpExecuteText(request, HttpClients.apiClient, 3_000_000L)
     }
 
-    private fun parseItems(arr: JSONArray): List<VideoCard> {
+    private fun parseItems(arr: JSONArray, instance: String): List<VideoCard> {
         val out = mutableListOf<VideoCard>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -1445,7 +1647,20 @@ object InvidiousClient {
                 }
                 thumb = bestUrl.ifBlank { firstUrl }
             }
-            if (thumb.startsWith("//")) thumb = "https:$thumb"
+            // Some instances return relative "/vi/<id>/..." thumbnail paths;
+            // Coil cannot load those, so resolve them properly.
+            thumb = when {
+                thumb.startsWith("//") -> "https:$thumb"
+
+                thumb.startsWith("/vi/") ->
+                    "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+                thumb.startsWith("/") -> instance.trimEnd('/') + thumb
+
+                thumb.isBlank() -> "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+                else -> thumb
+            }
             val views = if (o.has("viewCount") && !o.isNull("viewCount")) {
                 o.optLong("viewCount")
             } else {
