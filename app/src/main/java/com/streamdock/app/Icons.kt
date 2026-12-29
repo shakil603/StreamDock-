@@ -232,6 +232,21 @@ fun ChevronRightIcon(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun PlayIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.30f, h * 0.18f)
+            lineTo(w * 0.30f, h * 0.82f)
+            lineTo(w * 0.84f, h * 0.50f)
+            close()
+        }
+        drawPath(path, color)
+    }
+}
+
+@Composable
 fun CheckIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val w = size.width

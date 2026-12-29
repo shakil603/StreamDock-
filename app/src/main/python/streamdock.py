@@ -4,10 +4,10 @@
 # functions and always receives a JSON string back; errors are returned as
 # {"error": "..."} instead of crossing the bridge as Python exceptions.
 #
-# YouTube links are routed to NewPipeExtractor in Kotlin and never come here.
-# This module only resolves other sites with yt-dlp. The actual file download
-# is done by the Kotlin downloader; video-only + audio-only pairs are merged
-# on-device with MediaMuxer.
+# YouTube links normally go to NewPipeExtractor in Kotlin; this bridge is
+# also the fallback for YouTube when NewPipeExtractor returns no streams.
+# The actual file download is done by the Kotlin downloader; video-only +
+# audio-only pairs are merged on-device with MediaMuxer.
 
 import json
 
@@ -83,6 +83,9 @@ def _clean_info(info):
         "id": info.get("id") or "",
         "title": info.get("title") or "Untitled",
         "uploader": info.get("uploader") or info.get("channel") or "",
+        "description": info.get("description") or "",
+        "timestamp": info.get("timestamp"),
+        "upload_date": info.get("upload_date") or "",
         "duration": info.get("duration"),
         "view_count": info.get("view_count"),
         "thumbnail": _best_thumb(info),
@@ -105,7 +108,7 @@ def _error(message):
 
 
 def extract_info(url):
-    """Resolve one non-YouTube URL to a sanitized info dict (JSON string)."""
+    """Resolve one URL to a sanitized info dict (JSON string)."""
     try:
         with yt_dlp.YoutubeDL(_base_opts()) as ydl:
             info = ydl.extract_info(url, download=False)

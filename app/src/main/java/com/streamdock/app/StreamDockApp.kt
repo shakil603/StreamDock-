@@ -8,8 +8,9 @@ import android.util.Log
  * NewPipeExtractor for YouTube through the same engine object that later
  * resolves links (so its initialised state is tracked in exactly one
  * place), and restores the download library. The embedded Python/yt-dlp
- * engine is initialized lazily only when a non-YouTube link is first
- * resolved. Warm-up failures are retried on first use and never prevent
+ * engine is initialized lazily only when a non-YouTube link (or the
+ * YouTube yt-dlp fallback) is first resolved. Warm-up failures are
+ * retried on first use and never prevent
  * the app from starting.
  */
 class StreamDockApp : Application() {

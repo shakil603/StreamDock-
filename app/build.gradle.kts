@@ -27,8 +27,8 @@ android {
         applicationId = "com.streamdock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.1.4"
+        versionCode = 7
+        versionName = "1.2.0"
         // Python (Chaquopy) is built per-ABI at build time. arm64-v8a covers
         // virtually every modern phone, x86_64 covers emulators, and
         // armeabi-v7a covers older 32-bit phones (many budget devices on
@@ -105,7 +105,7 @@ configure<ChaquopyExtension> {
     defaultConfig {
         version = "3.11"
         pip {
-            install("yt-dlp==2025.12.8")
+            install("yt-dlp==2026.12.12")
         }
     }
 }
@@ -127,8 +127,13 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Open-source YouTube extraction engine (the same core used by the
-    // NewPipe app). Used for YouTube links; yt-dlp covers other platforms.
-    implementation("com.github.teamnewpipe:newpipeextractor:v0.26.1")
+    // NewPipe app). Used first for YouTube links (search, trending and
+    // extraction); the bundled yt-dlp below is the fallback when it
+    // returns no downloadable streams, and covers other platforms.
+    // v0.27.1 carries the current YouTube player clients: 0.26.x clients
+    // were rejected by YouTube (SABR enforcement), which made every
+    // YouTube link fail with "Could not get any stream".
+    implementation("com.github.teamnewpipe:newpipeextractor:v0.27.1")
     // jsoup (pulled in by NewPipeExtractor) optionally uses RE2/J for regexes.
     implementation("com.google.re2j:re2j:1.8")
 
@@ -142,4 +147,17 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // JVM smoke test for the live YouTube extractor (see
+    // src/test/.../ExtractorSmokeTest.kt); run in CI as a diagnostic.
+    testImplementation("junit:junit:4.13.2")
+}
+
+// Show unit-test stdout (the extractor smoke test prints its counts)
+// in the Gradle/CI log instead of burying it in HTML reports.
+tasks.withType<Test> {
+    testLogging {
+        showStandardStreams = true
+        events("started", "passed", "failed", "skipped")
+    }
 }
