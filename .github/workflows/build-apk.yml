@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: apk-${{ github.ref }}
@@ -171,3 +171,24 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      # Also publish the APK on the Releases page: a phone browser can open the
+      # direct link without signing in to GitHub, which the artifact download
+      # requires. Failing here must never fail the build itself.
+      - name: Publish APK download link (Releases)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: StreamDock APK — latest build
+          body: |
+            Automatic build of the StreamDock APK.
+
+            - Branch: `${{ github.ref_name }}`
+            - Commit: `${{ github.sha }}`
+            - Install: download `app-release.apk` below on the phone and open it
+              (Android will ask to allow "install unknown apps").
+          files: app/build/outputs/apk/release/app-release.apk
+          prerelease: true
+          make_latest: false
