@@ -69,11 +69,22 @@ jobs:
           build_status=${PIPESTATUS[0]}
           if [ "$build_status" -ne 0 ]; then
             echo "Gradle failed with exit code $build_status; showing relevant diagnostics:"
-            grep -E -i 'error|exception|failed|could not|unsupported|permission|denied|not found|no such|invalid' /tmp/streamdock-gradle.log | tail -80 || true
+            grep -E -i 'error|exception|failed|could not|unsupported|permission|denied|not found|no such|invalid' /tmp/streamdock-gradle.log | tail -40 | while IFS= read -r line; do
+              echo "::error::GRADLE: $line"
+            done || true
             echo "===== Last 60 Gradle log lines ====="
             tail -60 /tmp/streamdock-gradle.log
           fi
           exit "$build_status"
+
+      - name: Upload Gradle log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamdock-gradle-log
+          path: /tmp/streamdock-gradle.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
