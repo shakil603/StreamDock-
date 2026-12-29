@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Neutral loading placeholder shown only while a real thumbnail loads
-     (or if it fails to load). No content is faked. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <gradient
-        android:startColor="#E9E9EE"
-        android:endColor="#C7C7D0"
-        android:angle="315" />
-</shape>
+     (or if it fails to load). No content is faked.
+
+     This must be a VectorDrawable (or a raster image), not a <shape>:
+     Compose's painterResource() throws "Only VectorDrawables and rasterized
+     asset types are supported" for shape drawables, which crashed the app
+     when a thumbnail was loading or failed. A solid vector keeps it safe. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="62dp"
+    android:viewportWidth="96"
+    android:viewportHeight="62">
+    <path
+        android:fillColor="#DADAE2"
+        android:pathData="M0,0h96v62h-96z" />
+</vector>
