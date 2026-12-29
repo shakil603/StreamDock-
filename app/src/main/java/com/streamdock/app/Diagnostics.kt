@@ -91,8 +91,19 @@ object DiagnosticLog {
     }
 
     fun error(tag: String, throwable: Throwable) {
-        val message = throwable.message?.takeIf { it.isNotBlank() } ?: "(no message)"
-        log(tag, "${throwable.javaClass.simpleName}: $message")
+        // Keep the whole cause chain (up to 3 levels, still capped by the
+        // per-entry length limit): engine failures usually wrap the real
+        // root cause, and a report with only the outer message is useless.
+        val parts = mutableListOf<String>()
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 3) {
+            val message = current.message?.takeIf { it.isNotBlank() } ?: "(no message)"
+            parts.add("${current.javaClass.simpleName}: $message")
+            current = current.cause
+            depth++
+        }
+        log(tag, parts.joinToString(" <- "))
     }
 
     /** The most recent non-session entry, or null if nothing was logged. */

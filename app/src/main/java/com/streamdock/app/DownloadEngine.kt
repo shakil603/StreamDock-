@@ -161,8 +161,9 @@ object DownloadRepository {
                 .filter { it.uri.isNotBlank() }
                 .distinctBy { it.uri }
                 .sortedByDescending { it.dateAddedMs }
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             // Corrupted prefs: start with an empty library rather than crash.
+            DiagnosticLog.error("library load", t)
             _library.value = emptyList()
         }
     }
@@ -232,7 +233,15 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Both start and cancel intents can come from startForegroundService().
-        startForegroundIfNeeded()
+        // If going foreground fails (background-start restrictions on some
+        // OEM builds), log it and stop instead of crashing the service.
+        try {
+            startForegroundIfNeeded()
+        } catch (t: Throwable) {
+            DiagnosticLog.error("download service", t)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_CANCEL -> {
                 cancelRequested = true
@@ -370,10 +379,14 @@ class DownloadService : Service() {
             val now = System.currentTimeMillis()
             if (now - lastNotifyMs > 400L) {
                 lastNotifyMs = now
-                val sizeText = if (total > 0L) {
-                    "${Formatters.formatBytes(bytes)} of ${Formatters.formatBytes(total)}"
-                } else {
-                    Formatters.formatBytes(bytes)
+                // formatBytes(0) is "Unknown size"; never show that as a
+                // downloaded amount in the notification.
+                val sizeText = when {
+                    bytes > 0L && total > 0L ->
+                        "${Formatters.formatBytes(bytes)} of ${Formatters.formatBytes(total)}"
+                    bytes > 0L -> Formatters.formatBytes(bytes)
+                    total > 0L -> Formatters.formatBytes(total)
+                    else -> ""
                 }
                 val speedText = Formatters.formatSpeed(speed)
                 notificationManager.notify(
@@ -382,7 +395,7 @@ class DownloadService : Service() {
                         title = request.title.take(60),
                         text = listOfNotNull(
                             message.takeIf { state != DlState.RUNNING },
-                            sizeText,
+                            sizeText.takeIf { it.isNotBlank() },
                             speedText.takeIf { it.isNotBlank() }
                         ).joinToString(" • "),
                         progress = fraction,
@@ -493,16 +506,31 @@ class DownloadService : Service() {
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
             DiagnosticLog.log("download", "Cancelled: ${request.title.take(60)}")
             finishWith(DlState.CANCELLED, "Download cancelled", null, 0L, "")
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
+            // Catching Throwable (not just Exception) matters: an Error
+            // from the HTTP/muxer/native layers must be reported as a
+            // failed download, not escape the service coroutine and kill
+            // the process (and the whole queue) with it.
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
-            DiagnosticLog.error("download failed", e)
-            finishWith(
-                DlState.FAILED,
-                e.message ?: "Download failed. The link may have expired - try resolving it again.",
-                null,
-                0L,
-                ""
-            )
+            if (cancelRequested) {
+                // User pressed Cancel. OkHttp abort surfaces as
+                // IOException("Canceled"), not CancellationException -
+                // without this check a user-cancelled download wrongly
+                // showed as FAILED.
+                DiagnosticLog.log("download", "Cancelled: ${request.title.take(60)}")
+                finishWith(DlState.CANCELLED, "Download cancelled", null, 0L, "")
+            } else {
+                DiagnosticLog.error("download failed", t)
+                finishWith(
+                    DlState.FAILED,
+                    t.message?.takeIf { it.isNotBlank() }
+                        ?: "Download failed (${t.javaClass.simpleName}). " +
+                            "The link may have expired - try resolving it again.",
+                    null,
+                    0L,
+                    ""
+                )
+            }
         }
     }
 
@@ -587,9 +615,9 @@ class DownloadService : Service() {
             }
             MediaSaver.publish(this, created.uri)
             return MergedOutcome(created.uri, size, "")
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
-            throw e
+            throw t
         } finally {
             videoTmp.delete()
             audioTmp.delete()
@@ -790,11 +818,13 @@ object MediaSaver {
         val stream = try {
             context.contentResolver.openOutputStream(uri, "w")
         } catch (e: Exception) {
-            context.contentResolver.delete(uri, null, null)
+            DiagnosticLog.error("media save", e)
+            runCatching { context.contentResolver.delete(uri, null, null) }
             return null
         }
         if (stream == null) {
-            context.contentResolver.delete(uri, null, null)
+            DiagnosticLog.log("media save", "Could not open output stream for $displayName")
+            runCatching { context.contentResolver.delete(uri, null, null) }
             return null
         }
         return CreatedMedia(uri, stream)
@@ -972,8 +1002,8 @@ object TrackMuxer {
             success = wroteBytes > 0L
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
-        } catch (e: Exception) {
-            DiagnosticLog.error("merge", e)
+        } catch (t: Throwable) {
+            DiagnosticLog.error("merge", t)
             success = false
         } finally {
             try {

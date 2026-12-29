@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -39,9 +41,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -81,7 +86,27 @@ import java.io.File
  * set the state to the value it already holds, and the resolve effect
  * would never fire again.
  */
-private data class SharedLink(val text: String, val nonce: Long)
+data class SharedLink(val text: String, val nonce: Long)
+
+/**
+ * User-visible message for a failure. Keeps the exception message when
+ * there is one and always names the exception type otherwise, so an
+ * error sheet / copied report never degenerates to just a fallback
+ * sentence with zero diagnostic value.
+ *
+ * NOTE: [SharedLink] above is deliberately NOT `private`: the public
+ * [StreamDockRoot] composable takes a SharedLink parameter, and a public
+ * function may not expose a private-in-file type. That was a hard Kotlin
+ * compile error that broke every CI build.
+ */
+private fun failureMessage(throwable: Throwable, fallback: String): String {
+    val message = throwable.message?.trim()
+    return if (!message.isNullOrBlank()) {
+        message
+    } else {
+        "$fallback (${throwable.javaClass.simpleName})"
+    }
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -90,8 +115,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        sharedInput = extractSharedText(intent)
-            ?.let { SharedLink(it, System.nanoTime()) }
+        // Only read the share intent on a fresh create. On recreation
+        // (rotation, process restore) the same intent is still there and
+        // re-reading it would resolve the shared link all over again.
+        if (savedInstanceState == null) {
+            sharedInput = extractSharedText(intent)
+                ?.let { SharedLink(it, System.nanoTime()) }
+        }
         setContent {
             StreamDockTheme {
                 StreamDockRoot(sharedLink = sharedInput) { sharedInput = null }
@@ -124,6 +154,7 @@ fun openUrl(context: Context, url: String) {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     } catch (e: Exception) {
+        DiagnosticLog.error("open url", e)
         Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
     }
 }
@@ -153,6 +184,7 @@ fun openLibraryItem(context: Context, item: LibraryItem) {
         }
         context.startActivity(intent)
     } catch (e: Exception) {
+        DiagnosticLog.error("open file", e)
         Toast.makeText(context, "No app can open this file", Toast.LENGTH_SHORT).show()
     }
 }
@@ -171,6 +203,18 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var requestSeq by remember { mutableStateOf(0) }
     var showPasteSheet by remember { mutableStateOf(false) }
     var showReportSheet by remember { mutableStateOf(false) }
+    // Crash captured in a previous session (see CrashReporter). Shown once
+    // as a popup so the user can copy/share the report instead of losing
+    // it; afterwards it stays available from Me and in future reports.
+    var crashPopupReport: String? by remember {
+        mutableStateOf<String?>(
+            if (CrashReporter.hasPendingPopup(context)) {
+                CrashReporter.lastCrashReport(context)
+            } else {
+                null
+            }
+        )
+    }
     var searchResults by remember { mutableStateOf<List<VideoCard>?>(null) }
     var searchTitle by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
@@ -216,6 +260,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             } catch (e: Exception) {
                 // Permission prompt is best-effort; downloads still work.
+                DiagnosticLog.error("notification permission", e)
             }
         }
     }
@@ -247,6 +292,11 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         }
     }
 
+    fun dismissCrashPopup() {
+        CrashReporter.clearPendingPopup(context)
+        crashPopupReport = null
+    }
+
     fun resolveUrl(url: String) {
         val normalized = UrlUtils.normalize(url)
         launchResolve(
@@ -254,7 +304,10 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             makeError = { e ->
                 ResolveSheetState.Error(
                     title = "Couldn't extract this link",
-                    message = e.message ?: "No downloadable media was found at this link.",
+                    message = failureMessage(
+                        e,
+                        "No downloadable media was found at this link."
+                    ),
                     actionLabel = "Open link in browser",
                     actionUrl = normalized
                 )
@@ -293,7 +346,10 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                 if (seq == requestSeq) {
                     sheet = ResolveSheetState.Error(
                         title = "Search failed",
-                        message = t.message ?: "YouTube search is unavailable right now. Check your connection and try again."
+                        message = failureMessage(
+                            t,
+                            "YouTube search is unavailable right now. Check your connection and try again."
+                        )
                     )
                 }
             } finally {
@@ -379,7 +435,10 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             DiagnosticLog.error("download start", t)
             sheet = ResolveSheetState.Error(
                 title = "Couldn't start download",
-                message = t.message ?: "Something went wrong starting the download."
+                message = failureMessage(
+                    t,
+                    "Something went wrong starting the download."
+                )
             )
         }
     }
@@ -397,8 +456,10 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             throw e
         } catch (t: Throwable) {
             DiagnosticLog.error("feed", t)
-            feedError = t.message
-                ?: "Couldn't load trending videos. Check your connection and tap Retry."
+            feedError = failureMessage(
+                t,
+                "Couldn't load trending videos. Check your connection and tap Retry."
+            )
         } finally {
             feedLoading = false
         }
@@ -431,6 +492,16 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         feedLoading = feedLoading,
                         feedError = feedError,
                         onRetryFeed = { feedReloadKey++ },
+                        onCopyFeedError = {
+                            ProblemReport.copy(
+                                context,
+                                ProblemReport.build(
+                                    context = context,
+                                    description = "Trending failed to load",
+                                    error = feedError
+                                )
+                            )
+                        },
                         onPlatformSelect = { platform = it },
                         onSubmitSearch = { resolveInput(it) },
                         onClearSearch = {
@@ -449,6 +520,16 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         isLoading = feedLoading,
                         errorMessage = feedError,
                         onRetry = { feedReloadKey++ },
+                        onCopyErrorReport = {
+                            ProblemReport.copy(
+                                context,
+                                ProblemReport.build(
+                                    context = context,
+                                    description = "Trending failed to load",
+                                    error = feedError
+                                )
+                            )
+                        },
                         onDownload = { resolveResultCard(it) }
                     )
 
@@ -550,7 +631,112 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         if (showReportSheet) {
             ReportProblemSheet(onDismiss = { showReportSheet = false })
         }
+
+        // Previous-session crash: popup with a copyable/shareable report.
+        // Shown once per crash; Copy/Share/Close all dismiss it (the
+        // saved crash remains available from Me and in future reports).
+        crashPopupReport?.let { crashText ->
+            CrashPopupDialog(
+                reportText = crashText,
+                onCopy = {
+                    ProblemReport.copy(
+                        context,
+                        ProblemReport.build(
+                            context = context,
+                            description = "The app crashed and closed unexpectedly",
+                            error = CrashReporter.firstLine(crashText)
+                                .takeIf { it.isNotBlank() }
+                        )
+                    )
+                    dismissCrashPopup()
+                },
+                onShare = {
+                    ProblemReport.share(
+                        context,
+                        ProblemReport.build(
+                            context = context,
+                            description = "The app crashed and closed unexpectedly",
+                            error = CrashReporter.firstLine(crashText)
+                                .takeIf { it.isNotBlank() }
+                        )
+                    )
+                    dismissCrashPopup()
+                },
+                onDismiss = { dismissCrashPopup() }
+            )
+        }
     }
+}
+
+/**
+ * Popup shown on the launch after a crash: explains what happened and
+ * lets the user copy or share the saved crash report instead of losing
+ * it. The preview is selectable text, so even a single line can be
+ * copied by hand.
+ */
+@Composable
+private fun CrashPopupDialog(
+    reportText: String,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "StreamDock stopped unexpectedly",
+                color = SDColors.Ink,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    "StreamDock closed because of an error. The details " +
+                        "were saved on this phone. Copy or share the report " +
+                        "below and send it to the developer - nothing was " +
+                        "sent automatically.",
+                    color = SDColors.GrayText,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp)
+                        .border(1.dp, SDColors.Divider, RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            reportText.take(2500),
+                            color = SDColors.GrayText,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = onCopy) {
+                    Text("Copy report", color = SDColors.BrandRed, fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = onShare) {
+                    Text("Share", color = SDColors.BrandRed, fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = SDColors.GrayText, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        containerColor = Color.White
+    )
 }
 
 /* ------------------------------- Home tab ------------------------------- */
@@ -566,6 +752,7 @@ private fun HomeScreen(
     feedLoading: Boolean,
     feedError: String?,
     onRetryFeed: () -> Unit,
+    onCopyFeedError: () -> Unit,
     onPlatformSelect: (Platform) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
@@ -667,7 +854,8 @@ private fun HomeScreen(
                 title = "Couldn't load trending",
                 message = feedError ?: "",
                 actionLabel = "Retry",
-                onAction = onRetryFeed
+                onAction = onRetryFeed,
+                onCopyError = onCopyFeedError
             )
         } else if (cards.isEmpty()) {
             FeedMessage(
@@ -906,7 +1094,8 @@ private fun FeedMessage(
     title: String,
     message: String,
     actionLabel: String?,
-    onAction: (() -> Unit)?
+    onAction: (() -> Unit)?,
+    onCopyError: (() -> Unit)? = null
 ) {
     Column(
         Modifier
@@ -940,6 +1129,19 @@ private fun FeedMessage(
                 )
             }
         }
+        if (onCopyError != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Copy error report",
+                color = SDColors.BrandRed,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onCopyError() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
     }
 }
 
@@ -951,6 +1153,7 @@ private fun TrendingScreen(
     isLoading: Boolean,
     errorMessage: String?,
     onRetry: () -> Unit,
+    onCopyErrorReport: () -> Unit,
     onDownload: (VideoCard) -> Unit
 ) {
     Column(
@@ -986,7 +1189,8 @@ private fun TrendingScreen(
                     title = "Couldn't load trending",
                     message = errorMessage,
                     actionLabel = "Retry",
-                    onAction = onRetry
+                    onAction = onRetry,
+                    onCopyError = onCopyErrorReport
                 )
             }
 
