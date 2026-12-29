@@ -29,13 +29,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # The gradle-wrapper.jar is generated on the fly only if it is missing
-      # from the repo, so the workflow always works with a plain checkout.
+      # A plain checkout may not contain the wrapper scripts/jar. Generate
+      # them whenever either piece is missing, then use the wrapper for all
+      # subsequent Gradle tasks.
       - name: Generate Gradle wrapper (if missing)
         run: |
-          if [ ! -f gradlew ]; then
-            echo "gradlew not found in repo - generating wrapper for Gradle 8.9"
-            curl -L -o /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Gradle wrapper is incomplete - generating Gradle 8.9 wrapper"
+            curl -fL -o /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
             unzip -q /tmp/gradle-8.9-bin.zip -d /tmp
             /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9 --distribution-type bin
           fi
@@ -45,16 +46,15 @@ jobs:
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # Chaquopy 15.0.1 only supports host Python 3.8-3.12, but recent
-      # ubuntu runners ship Python 3.14 as python3, which breaks its build
-      # venv. Provide a Python 3.11 first on PATH for the Chaquopy build.
+      # Chaquopy 16.1.0 is built with the host Python. Provide Python 3.11
+      # explicitly instead of relying on the runner's default python3.
       - name: Set up host Python 3.11 (Chaquopy build)
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      # Chaquopy 15.0.1 drives the host pip with flags from its era; current
-      # pip releases (26.x) reject some of them. Pin an era-appropriate pip.
+      # Chaquopy drives the host pip while building the embedded interpreter.
+      # Pin a compatible pip release for reproducible CI builds.
       - name: Pin host pip for Chaquopy
         run: python -m pip install --upgrade "pip==24.0"
 
@@ -66,6 +66,9 @@ jobs:
           sudo apt-get update -qq || true
           sudo apt-get install -y -qq python3-venv python3-dev || true
           python3 -c "import venv, ensurepip; print('host python venv OK')" || echo "host python venv INCOMPLETE"
+
+      - name: Check Python bridge syntax
+        run: python3 -m py_compile app/src/main/python/streamdock.py
 
       # Install cmdline-tools + Android 35 directly with sdkmanager.
       # (Avoids depending on third-party setup actions; ubuntu runners

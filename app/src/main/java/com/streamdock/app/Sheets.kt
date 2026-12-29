@@ -74,6 +74,14 @@ fun OptionsSheet(
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selected = media.options.firstOrNull { it.id == selectedId }
+    val destination = if (selected?.kind == OptionKind.AUDIO ||
+        selected?.mime?.startsWith("audio/") == true
+    ) "Music/StreamDock" else "Movies/StreamDock"
+    val engine = if (media.platformLabel.equals("YouTube", ignoreCase = true)) {
+        "NewPipeExtractor"
+    } else {
+        "yt-dlp (Python)"
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -192,7 +200,7 @@ fun OptionsSheet(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "Saved to Movies/StreamDock • ${media.platformLabel} via open-source extractor",
+                "Saved to $destination • ${media.platformLabel} via $engine",
                 color = SDColors.LightGray,
                 fontSize = 11.5.sp,
                 textAlign = TextAlign.Center,
@@ -388,6 +396,7 @@ fun ResolveStatusSheet(
     onDismiss: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -397,6 +406,7 @@ fun ResolveStatusSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 34.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -453,6 +463,33 @@ fun ResolveStatusSheet(
                     lineHeight = 19.sp,
                     textAlign = TextAlign.Center
                 )
+                Spacer(Modifier.height(16.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(23.dp))
+                        .border(1.dp, SDColors.BrandRed, RoundedCornerShape(23.dp))
+                        .clickable {
+                            ProblemReport.copy(
+                                context,
+                                ProblemReport.build(
+                                    context = context,
+                                    description = state.title,
+                                    error = state.message,
+                                    sourceUrl = state.actionUrl
+                                )
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Copy error report",
+                        color = SDColors.BrandRed,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 if (state.actionUrl != null && state.actionLabel != null) {
                     Spacer(Modifier.height(18.dp))
                     Box(
@@ -491,6 +528,7 @@ fun DownloadProgressCard(
     onDismiss: () -> Unit,
     onOpen: () -> Unit
 ) {
+    val context = LocalContext.current
     val shape = RoundedCornerShape(20.dp)
     Column(
         Modifier
@@ -615,6 +653,37 @@ fun DownloadProgressCard(
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+            }
+        }
+        if (active.state == DlState.FAILED) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(21.dp))
+                    .border(1.dp, SDColors.BrandRed, RoundedCornerShape(21.dp))
+                    .clickable {
+                        ProblemReport.copy(
+                            context,
+                            ProblemReport.build(
+                                context = context,
+                                description = "Download failed: ${active.title}",
+                                error = listOfNotNull(
+                                    active.message.takeIf { it.isNotBlank() },
+                                    active.displayName.takeIf { it.isNotBlank() }
+                                ).joinToString(" • ")
+                            )
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "Copy error report",
+                    color = SDColors.BrandRed,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

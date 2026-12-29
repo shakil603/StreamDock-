@@ -20,7 +20,7 @@ enum class Tab(val label: String) {
 }
 
 /**
- * One real video card (from yt-dlp search/trending or the Innertube feed).
+ * One real YouTube video card from NewPipeExtractor search or trending.
  * Nothing on screen is placeholder/demo data.
  */
 data class VideoCard(
@@ -44,7 +44,7 @@ enum class OptionKind {
     /** Audio only file. */
     AUDIO,
 
-    /** Direct media file from a generic link / Cobalt. */
+    /** Direct media file resolved by yt-dlp for a non-YouTube link. */
     DIRECT
 }
 
@@ -164,13 +164,15 @@ object Formatters {
     }
 
     fun sanitizeFileName(title: String, ext: String): String {
-        val cleanExt = ext.lowercase(Locale.US).trimStart('.')
+        val cleanExt = ext.lowercase(Locale.US)
+            .trimStart('.')
+            .replace(Regex("[^a-z0-9]"), "")
         val base = title
             .replace(Regex("[\\\\/:*?\"<>|]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(70)
             .ifBlank { "StreamDock download" }
-        return "$base.$cleanExt"
+        return if (cleanExt.isBlank()) base else "$base.$cleanExt"
     }
 }
