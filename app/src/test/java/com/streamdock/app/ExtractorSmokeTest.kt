@@ -1,9 +1,11 @@
 package com.streamdock.app
 
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
 
 /**
  * Live smoke test for the reported failure (2026-12-29): resolving
@@ -17,6 +19,13 @@ import org.schabi.newpipe.extractor.ServiceList
  * It guards the extractor version bump (the old player clients were
  * rejected by YouTube) and prints the title/stream counts so a future
  * breakage is visible in the Actions log instead of on users' phones.
+ *
+ * YouTube bot-checks datacenter IPs (GitHub runners included) with a
+ * "Sign in to confirm you're not a bot" response. That specific answer
+ * only proves the *runner's IP* is blocked - it says nothing about the
+ * extractor - so the test reports itself SKIPPED (inconclusive) in
+ * that case instead of failing. Every other failure (empty title, no
+ * streams, other exceptions) still fails the test.
  */
 class ExtractorSmokeTest {
 
@@ -26,7 +35,12 @@ class ExtractorSmokeTest {
         val extractor = ServiceList.YouTube.getStreamExtractor(
             "https://www.youtube.com/watch?v=St8FtAviu5E"
         )
-        extractor.fetchPage()
+        try {
+            extractor.fetchPage()
+        } catch (e: SignInConfirmNotBotException) {
+            println("SMOKE_INCONCLUSIVE: YouTube bot-check from this IP (${e.message})")
+            Assume.assumeTrue("YouTube bot-check from this IP; result inconclusive", false)
+        }
 
         val name = runCatching { extractor.name }.getOrNull() ?: ""
         val descriptionChars = runCatching { extractor.description.content().length }

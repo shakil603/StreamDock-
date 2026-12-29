@@ -163,7 +163,11 @@ jobs:
       # extractor smoke test against the exact video from the bug report
       # ("Could not get any stream" for a public video). Requires network
       # access to YouTube from the runner; failures are logged so a
-      # future extractor/client breakage shows up here first.
+      # future extractor/client breakage shows up here first. YouTube
+      # bot-checks datacenter IPs, in which case the test reports
+      # SMOKE_INCONCLUSIVE/skipped instead of failing (see the test).
+      # --no-daemon --no-parallel: the unit-test friend-paths evaluation
+      # otherwise trips a Gradle state-lock error in this project.
       - name: YouTube extractor smoke test (diagnostic)
         continue-on-error: true
         run: |
