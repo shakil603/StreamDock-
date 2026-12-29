@@ -1,0 +1,173 @@
+name: Build Android APK
+
+# Builds a signed, installable release APK on every push and uploads it as a
+# downloadable artifact (StreamDock-APK). You can also run it manually from
+# the Actions tab ("Run workflow").
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The gradle-wrapper.jar is generated on the fly only if it is missing
+      # from the repo, so the workflow always works with a plain checkout.
+      - name: Generate Gradle wrapper (if missing)
+        run: |
+          if [ ! -f gradlew ]; then
+            echo "gradlew not found in repo - generating wrapper for Gradle 8.9"
+            curl -L -o /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+            unzip -q /tmp/gradle-8.9-bin.zip -d /tmp
+            /tmp/gradle-8.9/bin/gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+          chmod +x gradlew
+          ./gradlew --version
+
+      - name: Cache Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # Chaquopy 15.0.1 only supports host Python 3.8-3.12, but recent
+      # ubuntu runners ship Python 3.14 as python3, which breaks its build
+      # venv. Provide a Python 3.11 first on PATH for the Chaquopy build.
+      - name: Set up host Python 3.11 (Chaquopy build)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Chaquopy 15.0.1 drives the host pip with flags from its era; current
+      # pip releases (26.x) reject some of them. Pin an era-appropriate pip.
+      - name: Pin host pip for Chaquopy
+        run: python -m pip install --upgrade "pip==24.0"
+
+      # Chaquopy builds a Python venv with the runner's python3 and pip-installs
+      # yt-dlp into it. Make sure venv/ensurepip exists on the runner.
+      - name: Ensure host Python venv (Chaquopy build)
+        run: |
+          python3 --version || true
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq python3-venv python3-dev || true
+          python3 -c "import venv, ensurepip; print('host python venv OK')" || echo "host python venv INCOMPLETE"
+
+      # Install cmdline-tools + Android 35 directly with sdkmanager.
+      # (Avoids depending on third-party setup actions; ubuntu runners
+      # already provide ANDROID_HOME, we only add the missing packages.)
+      - name: Set up Android SDK 35
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "Downloading Android command line tools..."
+            curl -L -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+            unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      # Release signing. If the STREAMDOCK_* secrets exist they are used
+      # (stable signing key across builds). Otherwise an ephemeral CI-only
+      # key is generated so the APK is still installable for testing.
+      - name: Prepare release signing
+        env:
+          STREAMDOCK_KEYSTORE_BASE64: ${{ secrets.STREAMDOCK_KEYSTORE_BASE64 }}
+          STREAMDOCK_STORE_PASSWORD: ${{ secrets.STREAMDOCK_STORE_PASSWORD }}
+          STREAMDOCK_KEY_ALIAS: ${{ secrets.STREAMDOCK_KEY_ALIAS }}
+          STREAMDOCK_KEY_PASSWORD: ${{ secrets.STREAMDOCK_KEY_PASSWORD }}
+        run: |
+          if [ -n "$STREAMDOCK_KEYSTORE_BASE64" ]; then
+            echo "Using signing keystore from repository secrets"
+            echo "$STREAMDOCK_KEYSTORE_BASE64" | base64 -d > streamdock.jks
+            {
+              echo "storeFile=streamdock.jks"
+              echo "storePassword=$STREAMDOCK_STORE_PASSWORD"
+              echo "keyAlias=$STREAMDOCK_KEY_ALIAS"
+              echo "keyPassword=$STREAMDOCK_KEY_PASSWORD"
+            } > keystore.properties
+          else
+            echo "No signing secrets found - generating ephemeral CI key (APK installs fine, but updates will need a fresh install)"
+            keytool -genkeypair -v \
+              -keystore streamdock.jks \
+              -alias streamdock \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass streamdock-ci-pass \
+              -keypass streamdock-ci-pass \
+              -dname "CN=StreamDock CI, OU=CI, O=StreamDock, C=BD"
+            {
+              echo "storeFile=streamdock.jks"
+              echo "storePassword=streamdock-ci-pass"
+              echo "keyAlias=streamdock"
+              echo "keyPassword=streamdock-ci-pass"
+            } > keystore.properties
+          fi
+
+      - name: Build release APK
+        run: |
+          set +e
+          ./gradlew :app:assembleRelease --stacktrace --no-parallel 2>&1 | tee /tmp/build-output.log
+          BUILD_EXIT=${PIPESTATUS[0]}
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            echo "===== Build failed - surfacing error lines as annotations ====="
+            echo "::error::DIAG python3: $(python3 --version 2>&1)"
+            echo "::error::DIAG pip: $(python3 -m pip --version 2>&1 | head -1)"
+            echo "::error::DIAG venv: $(python3 -c "import venv, ensurepip; print('venv+ensurepip OK')" 2>&1 | head -1)"
+            grep -E "ERROR:|error:|Could not|from versions|subprocess-exited|Failed to build|No matching distribution|No such option|command '.*python.*' finished" /tmp/build-output.log | head -20 | while IFS= read -r line; do
+              echo "::error::PIPERR: $line"
+            done || true
+            grep -E -i "^e: |FAILURE:|What went wrong|Execution failed|Unresolved reference|Compilation error|Missing class|Caused by|R8:|Traceback|ModuleNotFound|No module|BuildPython|non-zero" /tmp/build-output.log | head -20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done || true
+            FAIL_LINE=$(grep -n "FAILURE: Build failed" /tmp/build-output.log | head -1 | cut -d: -f1)
+            echo "::error::DIAG FAIL_LINE=$FAIL_LINE log_lines=$(wc -l < /tmp/build-output.log)"
+            if [ -n "$FAIL_LINE" ]; then
+              START=$((FAIL_LINE - 45))
+              if [ "$START" -lt 1 ]; then START=1; fi
+              echo "::error::DIAG context lines $START-$FAIL_LINE:"
+              sed -n "${START},${FAIL_LINE}p" /tmp/build-output.log | while IFS= read -r line; do
+                echo "::error::CTX: $line"
+              done || true
+            fi
+            echo "===== Last lines of the build log ====="
+            tail -10 /tmp/build-output.log | while IFS= read -r line; do
+              echo "::error::LOG: $line"
+            done || true
+            exit "$BUILD_EXIT"
+          fi
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/build-output.log
+          if-no-files-found: ignore
+
+      - name: Upload StreamDock APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamDock-APK
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
