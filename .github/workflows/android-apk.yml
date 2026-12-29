@@ -62,7 +62,18 @@ jobs:
         run: npx cap sync android
 
       - name: Build debug APK
-        run: ./android/gradlew assembleDebug --no-daemon
+        run: |
+          chmod +x android/gradlew
+          set +e
+          ./android/gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/streamdock-gradle.log
+          build_status=${PIPESTATUS[0]}
+          if [ "$build_status" -ne 0 ]; then
+            echo "Gradle failed with exit code $build_status; showing relevant diagnostics:"
+            grep -E -i 'error|exception|failed|could not|unsupported|permission|denied|not found|no such|invalid' /tmp/streamdock-gradle.log | tail -80 || true
+            echo "===== Last 60 Gradle log lines ====="
+            tail -60 /tmp/streamdock-gradle.log
+          fi
+          exit "$build_status"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
