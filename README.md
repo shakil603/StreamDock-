@@ -66,7 +66,7 @@ Actions tab once the workflow is on the default branch.
 The artifact contains `app-debug.apk`. This is a debug build for installation and
 testing, not a Play Store-signed release build.
 
-To build locally with JDK 17 and an Android SDK installed:
+To build locally with JDK 21 and an Android SDK installed:
 
 ```bash
 npm ci
