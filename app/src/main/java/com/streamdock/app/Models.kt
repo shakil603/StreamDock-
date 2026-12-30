@@ -142,6 +142,9 @@ data class ActiveDownload(
 object ShareId {
     private const val ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ" // no I/L confusion
 
+    // FNV-1a 32-bit offset basis. Stored as Int (not Long): the high bit is
+    // intentional and Kotlin Int arithmetic wraps at 32 bits on overflow.
+
     fun forUrl(url: String): String {
         if (url.isBlank()) return ""
         // FNV-1a 32-bit hash of the URL, then encode in a compact base32-ish
