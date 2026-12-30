@@ -214,8 +214,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var showReportSheet by remember { mutableStateOf(false) }
     // Library item currently playing in the in-app player dialog.
     var playingItem by remember { mutableStateOf<LibraryItem?>(null) }
-    // Video card currently previewed in the in-app WebView player. Tapping
-    // a card opens the player; the download button is a separate action.
+    // Video card currently previewed in the shared native Media3 player.
+    // Tapping a card opens playback; the download button is a separate action.
     var playingCard by remember { mutableStateOf<VideoCard?>(null) }
     // Crash captured in a previous session (see CrashReporter). Shown once
     // as a popup so the user can copy/share the report instead of losing
@@ -758,8 +758,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             )
         }
 
-        // Feed card preview: the WebView loads the original watch page so
-        // the platform's own player runs, exactly as it does on the site.
+        // Feed previews are resolved into a media stream and played by the
+        // shared native player (no embedded platform page/WebView).
         val cardToPlay = playingCard
         if (cardToPlay != null) {
             val cardUrl = cardToPlay.url

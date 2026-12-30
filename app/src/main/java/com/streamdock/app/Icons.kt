@@ -359,6 +359,19 @@ fun PlatformMark(platform: Platform, selected: Boolean, modifier: Modifier = Mod
                 modifier = Modifier.fillMaxSize(),
                 tint = if (selected) Color.White else Color.Black
             )
+            Platform.BILIBILI -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(if (selected) Color.White else Color(0xFF00A1D6), RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "bi",
+                    color = if (selected) Color(0xFF00A1D6) else Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
         }
     }
 }
