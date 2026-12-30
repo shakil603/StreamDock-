@@ -148,9 +148,10 @@ object ShareId {
     fun forUrl(url: String): String {
         if (url.isBlank()) return ""
         // FNV-1a 32-bit hash of the URL, then encode in a compact base32-ish
-        // alphabet so the ID is short, uppercase and unambiguous. Kotlin Int
-        // arithmetic already wraps at 32 bits, so no masking is needed.
-        var hash = 0x811c9dc5
+        // alphabet so the ID is short, uppercase and unambiguous. The offset
+        // basis 0x811c9dc5 exceeds Int.MAX_VALUE, so it is forced to Int
+        // explicitly; Kotlin Int arithmetic wraps at 32 bits on overflow.
+        var hash: Int = 0x811c9dc5.toInt()
         for (c in url) {
             hash = (hash xor c.code) * 0x01000193
         }
