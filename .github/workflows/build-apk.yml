@@ -183,8 +183,21 @@ jobs:
           ./gradlew --no-daemon --no-parallel :app:testArm64ReleaseUnitTest --tests "com.streamdock.app.ExtractorSmokeTest" --stacktrace 2>&1 | tee /tmp/smoke.log
           SMOKE_EXIT=${PIPESTATUS[0]}
           echo "smoke_exit=$SMOKE_EXIT"
-          grep -E "SMOKE|ExtractorSmokeTest|AssertionError|FAILED|failed|Exception|What went wrong|Execution failed|No tests|Sign in|bot|Could not|tests completed" /tmp/smoke.log | head -35 | while IFS= read -r line; do echo "::error::SMOKE: $line"; done || true
-          echo "::error::SMOKE_EXIT=$SMOKE_EXIT"
+          # Only REAL failures get a red ::error:: annotation. A YouTube
+          # bot-check makes the test self-skip (SMOKE_INCONCLUSIVE, exit 0);
+          # that is expected on datacenter IPs and must NOT show as an error.
+          # Lifecycle lines (STARTED/STANDARD_OUT/SKIPPED) are informational.
+          grep -E "AssertionError|FAILED|What went wrong|Execution failed|tests completed, [1-9]" /tmp/smoke.log \
+            | grep -v "SMOKE_INCONCLUSIVE" | head -20 \
+            | while IFS= read -r line; do echo "::error::SMOKE: $line"; done || true
+          grep -E "SMOKE_INCONCLUSIVE|SKIPPED|STARTED|STANDARD_OUT|SMOKE title=" /tmp/smoke.log \
+            | head -20 \
+            | while IFS= read -r line; do echo "::notice::SMOKE: $line"; done || true
+          if [ "$SMOKE_EXIT" -ne 0 ]; then
+            echo "::error::SMOKE_EXIT=$SMOKE_EXIT (smoke test reported a failure)"
+          else
+            echo "::notice::SMOKE_EXIT=$SMOKE_EXIT (smoke test passed or was inconclusive/skipped)"
+          fi
           exit "$SMOKE_EXIT"
 
       # Regression guard for the Android < 13 (API 33) extraction crash:
