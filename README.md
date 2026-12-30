@@ -65,8 +65,7 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 - **Download progress** — foreground service + notification, progress/speed,
   cancel সুবিধাসহ.
 - **Library tab** — ডাউনলোড করা ফাইল: in-app Play, অন্য অ্যাপে Open, Delete.
-  Video যায়
-  `Movies/StreamDock`-এ, Audio যায় `Music/StreamDock`-এ.
+  ভিডিও আর অডিও উভয়ই একই ফোল্ডার `StreamDock`-এ সেভ হয়.
 - **হালকা ও দ্রুত** — per-ABI APK (arm64 build-ই সবচেয়ে ছোট), Coil-এর বদলে নিজস্ব হালকা thumbnail loader (downsample + cache), startup-এর ভারী কাজ background thread-এ, Trending তালিকা lazy — কম MB, দ্রুত scroll ও start.
 - **Report a problem** — **Me → Report a problem** থেকে সমস্যা লিখে report
   preview দেখুন এবং **Copy report** চাপুন. Error sheet ও failed download-এও

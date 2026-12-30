@@ -66,7 +66,7 @@ fun LibraryScreen(
         Text("Library", color = SDColors.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            "${items.size} ${if (items.size == 1) "download" else "downloads"} • Movies & Music",
+            "${items.size} ${if (items.size == 1) "download" else "downloads"} • StreamDock folder",
             color = SDColors.GrayText,
             fontSize = 13.sp
         )
@@ -88,7 +88,7 @@ fun LibraryScreen(
                     Text("No downloads yet", color = SDColors.Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Videos and audio you download will appear here.\nSaved in Movies/StreamDock and Music/StreamDock.",
+                        "Videos and audio you download will appear here.\nSaved in the StreamDock folder on your device.",
                         color = SDColors.GrayText,
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp,
@@ -450,8 +450,8 @@ fun MeScreen(
 
         MeCard("Storage") {
             Text(
-                "• Videos are saved to Movies/StreamDock\n" +
-                    "• Audio is saved to Music/StreamDock\n" +
+                "• All downloads are saved to the StreamDock folder\n" +
+                    "• Videos and audio share the same app-named folder\n" +
                     "• The Library tab lists everything StreamDock downloaded.",
                 color = SDColors.GrayText,
                 fontSize = 13.5.sp,
@@ -503,7 +503,7 @@ fun MeScreen(
             title = { Text("Clear entire library?", color = SDColors.Ink) },
             text = {
                 Text(
-                    "All downloaded files in Movies/StreamDock and Music/StreamDock will be deleted. This cannot be undone.",
+                    "All downloaded files in the StreamDock folder will be deleted. This cannot be undone.",
                     color = SDColors.GrayText
                 )
             },

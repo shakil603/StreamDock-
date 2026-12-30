@@ -1064,52 +1064,52 @@ private fun VideoGridCard(
         }
 
         Spacer(Modifier.height(9.dp))
-        Text(
-            card.title,
-            color = SDColors.Ink,
-            fontSize = 15.sp,
-            lineHeight = 19.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                // Min-height, not a fixed height: at a larger system
-                // font scale two 19sp lines are taller than 40dp, and a
-                // fixed height clips/overflows the glyphs into the
-                // channel row below (unreadable overlapping title text
-                // on small phones in the Android 9 screenshot).
-                .heightIn(min = 40.dp)
-        )
+        // Title + channel + views live in one spaced column so a long,
+        // wrapping title can never overflow into the channel row below it.
+        // The old fixed min-height let a 2-line title merge with the
+        // channel text into an unreadable black blob on small phones /
+        // large system font. Spaced layout keeps every line separated.
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                card.title,
+                color = SDColors.Ink,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                YouTubeMark(Modifier.size(width = 18.dp, height = 13.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    card.channel,
+                    color = SDColors.GrayText,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+            Text(
+                card.viewsLine,
+                color = SDColors.LightGray,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         Spacer(Modifier.height(5.dp))
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    YouTubeMark(Modifier.size(width = 18.dp, height = 13.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        card.channel,
-                        color = SDColors.GrayText,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        // Take only the row's remaining width so a long
-                        // channel name ellipsizes instead of running
-                        // underneath the download button.
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    card.viewsLine,
-                    color = SDColors.LightGray,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            Box(Modifier.weight(1f))
             DownloadCircleButton(onClick = onDownload)
         }
     }
@@ -1117,16 +1117,19 @@ private fun VideoGridCard(
 
 @Composable
 private fun DownloadCircleButton(onClick: () -> Unit) {
+    // NewPipe-style download button: a filled brand-gradient circle with a
+    // white download arrow. Filled (not the old white-circle/red-arrow),
+    // matching the download affordance used across NewPipe's cards.
     Box(
         Modifier
             .size(40.dp)
             .shadow(4.dp, CircleShape)
             .clip(CircleShape)
-            .background(Color.White)
+            .background(SDColors.BrandGradient)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        DownloadIcon(SDColors.BrandRed, Modifier.size(19.dp))
+        DownloadIcon(Color.White, Modifier.size(19.dp), bold = true)
     }
 }
 

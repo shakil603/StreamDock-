@@ -1,7 +1,9 @@
 package com.streamdock.app
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.Toast
@@ -80,11 +82,11 @@ fun OptionsSheet(
     var selectedId by remember(media.sourceUrl, media.options) {
         mutableStateOf(media.options.firstOrNull()?.id)
     }
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selected = media.options.firstOrNull { it.id == selectedId }
-    val destination = if (selected?.kind == OptionKind.AUDIO ||
-        selected?.mime?.startsWith("audio/") == true
-    ) "Music/StreamDock" else "Movies/StreamDock"
+    // Single app-named folder on shared storage for every download.
+    val destination = "StreamDock"
     val engine = media.engineLabel.ifBlank {
         if (media.platformLabel.equals("YouTube", ignoreCase = true)) {
             "NewPipeExtractor"
@@ -169,6 +171,55 @@ fun OptionsSheet(
                         .joinToString(" • ")
                     if (meta.isNotBlank()) {
                         Text(meta, color = SDColors.LightGray, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // Share / link ID: a short, stable ID for this content that can be
+            // copied or shared. The share link is the source URL plus the ID.
+            val shareId = ShareId.forUrl(media.sourceUrl)
+            if (shareId.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Share ID",
+                            color = SDColors.LightGray,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            shareId,
+                            color = SDColors.Ink,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .height(38.dp)
+                            .padding(horizontal = 14.dp)
+                            .clip(RoundedCornerShape(19.dp))
+                            .border(1.dp, SDColors.BrandRed, RoundedCornerShape(19.dp))
+                            .clickable {
+                                shareOrCopy(context, ShareId.shareLink(media.sourceUrl, shareId))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Copy / Share",
+                            color = SDColors.BrandRed,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -378,23 +429,55 @@ fun VideoPlayerDialog(
                         )
                         if (sourceUrl != null) {
                             Spacer(Modifier.height(16.dp))
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(25.dp))
-                                    .background(SDColors.BrandGradientDiagonal)
-                                    .clickable {
-                                        openUrl(context, sourceUrl)
-                                        onDismiss()
-                                    }
-                                    .padding(horizontal = 22.dp, vertical = 11.dp),
-                                contentAlignment = Alignment.Center
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    "Open in browser",
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(25.dp))
+                                        .background(SDColors.BrandGradientDiagonal)
+                                        .clickable {
+                                            openUrl(context, sourceUrl)
+                                            onDismiss()
+                                        }
+                                        .padding(horizontal = 22.dp, vertical = 11.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "Open in browser",
+                                        color = Color.White,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                // Some platforms only play certain media through
+                                // their own player/app. Offer a direct hand-off to
+                                // whatever app on the device can play the stream.
+                                if (url.startsWith("http")) {
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(25.dp))
+                                            .border(
+                                                1.dp,
+                                                Color.White.copy(alpha = 0.5f),
+                                                RoundedCornerShape(25.dp)
+                                            )
+                                            .clickable {
+                                                openStreamExternally(context, url)
+                                                onDismiss()
+                                            }
+                                            .padding(horizontal = 22.dp, vertical = 11.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "Open in another app",
+                                            color = Color.White,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -953,5 +1036,46 @@ private fun progressStatusLine(active: ActiveDownload): String = when (active.st
         val speed = Formatters.formatSpeed(active.speedBytesPerSec)
         if (speed.isNotBlank()) parts.add(speed)
         parts.joinToString(" • ").ifBlank { "Downloading…" }
+    }
+}
+
+/**
+ * Copies [text] to the clipboard and opens the system share sheet so the
+ * user can send the share/link ID (or the shareable link) to any app.
+ * Falls back to a toast if no share target is available.
+ */
+private fun shareOrCopy(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboard?.setPrimaryClip(ClipData.newPlainText("StreamDock share", text))
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    try {
+        context.startActivity(
+            Intent.createChooser(shareIntent, "Share StreamDock link").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    } catch (e: Exception) {
+        Toast.makeText(context, "Link copied: $text", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/**
+ * Hands a stream URL to whatever installed app can play it, letting each
+ * platform's media play the way that platform/device plays it (some
+ * formats only work in the platform's own player). Falls back to the
+ * browser if no media app is available.
+ */
+private fun openStreamExternally(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        data = Uri.parse(url)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(Intent.createChooser(intent, "Play with"))
+    } catch (e: Exception) {
+        openUrl(context, url)
     }
 }

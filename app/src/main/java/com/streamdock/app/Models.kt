@@ -132,6 +132,41 @@ data class ActiveDownload(
     val sourceUrl: String = ""
 )
 
+/**
+ * Generates a short, readable share ID for any resolved piece of content
+ * (e.g. a YouTube video). The ID is derived deterministically from the
+ * source URL, so the same link always maps to the same ID and it can be
+ * reused/shared across the app. Presented in the options sheet and
+ * copied/shared via the system share sheet.
+ */
+object ShareId {
+    private const val ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ" // no I/L confusion
+
+    fun forUrl(url: String): String {
+        if (url.isBlank()) return ""
+        // FNV-1a 32-bit hash of the URL, then encode in a compact base32-ish
+        // alphabet so the ID is short, uppercase and unambiguous.
+        var hash = 0x811c9dc5
+        for (c in url) {
+            hash = (hash xor c.code) * 0x01000193
+            hash = hash and 0xFFFFFFFF
+        }
+        val sb = StringBuilder(8)
+        var v = hash.toInt()
+        for (i in 0 until 6) {
+            sb.append(ALPHABET[v and 31])
+            v = v ushr 5
+        }
+        return sb.toString()
+    }
+
+    /** A shareable link that carries the ID, for copying/sharing. */
+    fun shareLink(url: String, id: String): String {
+        val base = url.trim().removeTrailingSlash()
+        return "$base#sd-$id"
+    }
+}
+
 object Formatters {
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0L) return "Unknown size"
