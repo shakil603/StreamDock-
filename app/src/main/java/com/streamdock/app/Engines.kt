@@ -20,6 +20,7 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.InfoItem
+import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.Description
@@ -650,10 +651,7 @@ object NewPipeYouTubeEngine {
             try {
                 val extractor = ServiceList.YouTube.getSearchExtractor(query)
                 extractor.fetchPage()
-                toCards(
-                    extractor.initialPage?.items?.filterIsInstance<InfoItem>()
-                        ?: emptyList()
-                )
+                toCards(paginate(extractor, 60))
             } catch (t: Throwable) {
                 // Throwable, not just Exception: a missing/broken class in
                 // the JS engine (LinkageError etc.) must become a normal
@@ -696,9 +694,10 @@ object NewPipeYouTubeEngine {
                 try {
                     val extractor = ServiceList.YouTube.kioskList.getExtractorById(id, null)
                     extractor.fetchPage()
-                    val cards = toCards(
-                        extractor.initialPage?.items?.filterIsInstance<InfoItem>() ?: emptyList()
-                    )
+                    // Paginate so the trending grid shows many videos (like
+                    // Vidmate/Snaptube), not just the first page.
+                    val items = paginate(extractor, 60)
+                    val cards = toCards(items.filterIsInstance<InfoItem>())
                     if (cards.isNotEmpty()) return@withContext cards
                 } catch (t: Throwable) {
                     DiagnosticLog.error("newpipe trending ($id)", t)
@@ -805,6 +804,42 @@ object NewPipeYouTubeEngine {
             }
         )
     }
+
+    /**
+     * Walk a NewPipeExtractor list (search/kiosk) across several pages so
+     * the feed shows many videos like Vidmate/Snaptube, not just the first
+     * page (~10-20 items). [extractor] must already have fetchPage() run.
+     * Stops early when [maxItems] are collected or the list is exhausted.
+     */
+    private suspend fun <T : InfoItem> paginate(
+        extractor: ListExtractor<T>,
+        maxItems: Int
+    ): List<T> =
+        withContext(Dispatchers.IO) {
+            val items = mutableListOf<T>()
+            // The initial page is already fetched; read it and follow
+            // nextPage tokens via getPage() until we have enough or the
+            // list ends. A page guard prevents runaway loops on buggy
+            // continuation tokens.
+            var page: ListExtractor.InfoItemsPage<T> = extractor.initialPage
+                ?: return@withContext emptyList()
+            items.addAll(page.items)
+            var guard = 0
+            while (page.hasNextPage() && items.size < maxItems && guard < 8) {
+                val nextToken = page.nextPage ?: break
+                page = try {
+                    extractor.getPage(nextToken)
+                } catch (t: Throwable) {
+                    // A failed continuation just ends the walk; we keep what
+                    // we have so a transient page error doesn't blank the feed.
+                    DiagnosticLog.error("newpipe paginate", t)
+                    break
+                }
+                items.addAll(page.items)
+                guard++
+            }
+            items.take(maxItems)
+        }
 
     private fun toCards(items: List<InfoItem>): List<VideoCard> =
         items.mapNotNull { item ->
