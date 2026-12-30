@@ -27,8 +27,8 @@ android {
         applicationId = "com.streamdock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.2.1"
+        versionCode = 9
+        versionName = "1.2.2"
         // Native ABIs are chosen per product flavor below (arm64 /
         // armv7 / universal) instead of one fat APK containing every ABI.
     }

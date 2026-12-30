@@ -28,6 +28,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -227,11 +235,19 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var searchFieldKey by remember { mutableStateOf(0) }
 
     // Real YouTube home feed, loaded only through NewPipeExtractor. Errors
-    // surface as strings in the UI instead of crashing Compose.
+    // surface as strings in the UI instead of crashing Compose. The feed
+    // and search results are both long paged lists: scrolling near the
+    // end loads the next NewPipe page and appends it (see Pager).
     var feedCards by remember { mutableStateOf<List<VideoCard>>(emptyList()) }
     var feedLoading by remember { mutableStateOf(true) }
     var feedError by remember { mutableStateOf<String?>(null) }
     var feedReloadKey by remember { mutableStateOf(0) }
+    var feedPager by remember { mutableStateOf<NewPipeYouTubeEngine.Pager?>(null) }
+    var feedHasMore by remember { mutableStateOf(false) }
+    var feedLoadingMore by remember { mutableStateOf(false) }
+    var searchPager by remember { mutableStateOf<NewPipeYouTubeEngine.Pager?>(null) }
+    var searchHasMore by remember { mutableStateOf(false) }
+    var searchLoadingMore by remember { mutableStateOf(false) }
 
     val activeDownload by DownloadRepository.active.collectAsState()
     val library by DownloadRepository.library.collectAsState()
@@ -323,9 +339,6 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         }
     }
 
-    suspend fun performYoutubeSearch(query: String): List<VideoCard> =
-        NewPipeYouTubeEngine.search(context, query)
-
     fun submitSearch(query: String) {
         focusManager.clearFocus()
         isSearching = true
@@ -333,8 +346,11 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         val seq = requestSeq
         scope.launch {
             try {
-                val results = performYoutubeSearch(query)
+                val pager = NewPipeYouTubeEngine.searchPager(context, query)
+                val results = pager.loadNext()
                 if (seq != requestSeq) return@launch
+                searchPager = pager
+                searchHasMore = pager.hasMore
                 if (results.isEmpty()) {
                     sheet = ResolveSheetState.Error(
                         title = "No results found",
@@ -453,7 +469,10 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         feedLoading = true
         feedError = null
         try {
-            val cards = TrendingFetcher.fetchTrending(context)
+            val pager = TrendingFetcher.createPager(context)
+            val cards = pager.loadNext()
+            feedPager = pager
+            feedHasMore = pager.hasMore
             feedCards = cards
             if (cards.isEmpty()) {
                 feedError = "Trending is empty right now. Tap Retry to load it again."
@@ -468,6 +487,49 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             )
         } finally {
             feedLoading = false
+        }
+    }
+
+    /** Append the next trending page when the user nears the list end. */
+    fun loadMoreFeed() {
+        val pager = feedPager ?: return
+        if (feedLoading || feedLoadingMore || !feedHasMore) return
+        feedLoadingMore = true
+        scope.launch {
+            try {
+                val more = pager.loadNext()
+                feedHasMore = pager.hasMore
+                if (more.isNotEmpty()) feedCards = feedCards + more
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                DiagnosticLog.error("feed load more", t)
+            } finally {
+                feedLoadingMore = false
+            }
+        }
+    }
+
+    /** Append the next search page when the user nears the list end. */
+    fun loadMoreSearch() {
+        val pager = searchPager ?: return
+        if (isSearching || searchLoadingMore || !searchHasMore) return
+        searchLoadingMore = true
+        scope.launch {
+            try {
+                val more = pager.loadNext()
+                searchHasMore = pager.hasMore
+                val current = searchResults
+                if (more.isNotEmpty() && current != null) {
+                    searchResults = current + more
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                DiagnosticLog.error("search load more", t)
+            } finally {
+                searchLoadingMore = false
+            }
         }
     }
 
@@ -513,8 +575,16 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         onClearSearch = {
                             searchResults = null
                             searchTitle = ""
+                            searchPager = null
+                            searchHasMore = false
                             searchFieldKey++
                         },
+                        feedHasMore = feedHasMore,
+                        feedLoadingMore = feedLoadingMore,
+                        onLoadMoreFeed = { loadMoreFeed() },
+                        searchHasMore = searchHasMore,
+                        searchLoadingMore = searchLoadingMore,
+                        onLoadMoreSearch = { loadMoreSearch() },
                         onSeeAll = { tab = Tab.TRENDING },
                         onPasteLink = { showPasteSheet = true },
                         onCardClick = { playingCard = it },
@@ -538,7 +608,10 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                             )
                         },
                         onPlay = { playingCard = it },
-                        onDownload = { resolveResultCard(it) }
+                        onDownload = { resolveResultCard(it) },
+                        hasMore = feedHasMore,
+                        isLoadingMore = feedLoadingMore,
+                        onLoadMore = { loadMoreFeed() }
                     )
 
                     Tab.LIBRARY -> LibraryScreen(
@@ -795,35 +868,67 @@ private fun HomeScreen(
     onSeeAll: () -> Unit,
     onPasteLink: () -> Unit,
     onCardClick: (VideoCard) -> Unit,
-    onCardDownload: (VideoCard) -> Unit
+    onCardDownload: (VideoCard) -> Unit,
+    feedHasMore: Boolean,
+    feedLoadingMore: Boolean,
+    onLoadMoreFeed: () -> Unit,
+    searchHasMore: Boolean,
+    searchLoadingMore: Boolean,
+    onLoadMoreSearch: () -> Unit
 ) {
     var query by remember(searchFieldKey) { mutableStateOf("") }
     val showResults = results != null
     val cards = results ?: feedCards
     val showFeedLoading = !showResults && feedLoading && feedCards.isEmpty()
     val showFeedError = !showResults && !feedLoading && feedError != null
+    val hasMore = if (showResults) searchHasMore else feedHasMore
+    val isLoadingMore = if (showResults) searchLoadingMore else feedLoadingMore
+    val onLoadMore = if (showResults) onLoadMoreSearch else onLoadMoreFeed
 
-    Column(
-        Modifier
+    // Long lazy grid: only visible cards are composed and scrolling near
+    // the end automatically pulls the next page from NewPipe, so Home and
+    // Search both keep growing like the YouTube app instead of stopping
+    // after the first short page.
+    val gridState = rememberLazyGridState()
+    val nearEnd by remember {
+        derivedStateOf {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(nearEnd, hasMore, isLoadingMore, cards.size) {
+        if (nearEnd && hasMore && !isLoadingMore) onLoadMore()
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        state = gridState,
+        modifier = Modifier
             .fillMaxSize()
             .background(Color.White)
             .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column {
+                Spacer(Modifier.height(12.dp))
+                SearchBar(
+                    value = query,
+                    onValueChange = { query = it },
+                    isSearching = isSearching,
+                    onSubmit = { onSubmitSearch(query) }
+                )
+                Spacer(Modifier.height(16.dp))
+                PlatformChips(selected = platform, onSelect = onPlatformSelect)
+                Spacer(Modifier.height(20.dp))
+            }
+        }
 
-        SearchBar(
-            value = query,
-            onValueChange = { query = it },
-            isSearching = isSearching,
-            onSubmit = { onSubmitSearch(query) }
-        )
-
-        Spacer(Modifier.height(16.dp))
-        PlatformChips(selected = platform, onSelect = onPlatformSelect)
-
-        Spacer(Modifier.height(20.dp))
+        item(span = { GridItemSpan(maxLineSpan) }) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (showResults) {
@@ -863,88 +968,123 @@ private fun HomeScreen(
                 }
             }
         }
-        if (showResults) {
-            Spacer(Modifier.height(2.dp))
-            Text("for \"$resultsTitle\"", color = SDColors.GrayText, fontSize = 13.sp, maxLines = 1)
+        Column {
+            if (showResults) {
+                Spacer(Modifier.height(2.dp))
+                Text("for \"$resultsTitle\"", color = SDColors.GrayText, fontSize = 13.sp, maxLines = 1)
+            }
+            Spacer(Modifier.height(14.dp))
+        }
         }
 
-        Spacer(Modifier.height(14.dp))
+        when {
+            isSearching -> item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = SDColors.BrandRed)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Searching YouTube…", color = SDColors.GrayText, fontSize = 14.sp)
+                }
+            }
 
-        if (isSearching) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 48.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                CircularProgressIndicator(color = SDColors.BrandRed)
-                Spacer(Modifier.height(14.dp))
-                Text("Searching YouTube…", color = SDColors.GrayText, fontSize = 14.sp)
+            !showResults && platform != Platform.YOUTUBE -> item(span = { GridItemSpan(maxLineSpan) }) {
+                // Honest panel instead of the YouTube trending grid: keyword
+                // search only exists for YouTube, other platforms work from
+                // a copied post link via yt-dlp.
+                FeedMessage(
+                    title = "Paste a ${platform.label} link",
+                    message = "StreamDock downloads ${platform.label} posts from a copied link, " +
+                        "not from keyword search. Tap the button below (or the centre download " +
+                        "button) and paste the link of the post you want.",
+                    actionLabel = "Paste ${platform.label} link",
+                    onAction = onPasteLink
+                )
             }
-        } else if (!showResults && platform != Platform.YOUTUBE) {
-            // Honest panel instead of the YouTube trending grid: keyword
-            // search only exists for YouTube, other platforms work from
-            // a copied post link via yt-dlp.
-            FeedMessage(
-                title = "Paste a ${platform.label} link",
-                message = "StreamDock downloads ${platform.label} posts from a copied link, " +
-                    "not from keyword search. Tap the button below (or the centre download " +
-                    "button) and paste the link of the post you want.",
-                actionLabel = "Paste ${platform.label} link",
-                onAction = onPasteLink
-            )
-        } else if (showFeedLoading) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 48.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                CircularProgressIndicator(color = SDColors.BrandRed)
-                Spacer(Modifier.height(14.dp))
-                Text("Loading trending videos…", color = SDColors.GrayText, fontSize = 14.sp)
+
+            showFeedLoading -> item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(color = SDColors.BrandRed)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Loading trending videos…", color = SDColors.GrayText, fontSize = 14.sp)
+                }
             }
-        } else if (showFeedError) {
-            FeedMessage(
-                title = "Couldn't load trending",
-                message = feedError ?: "",
-                actionLabel = "Retry",
-                onAction = onRetryFeed,
-                onCopyError = onCopyFeedError
-            )
-        } else if (cards.isEmpty()) {
-            FeedMessage(
-                title = "Nothing to show yet",
-                message = "Search for a video above, or paste a link with the centre button.",
-                actionLabel = null,
-                onAction = null
-            )
-        } else {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val cardWidth = (maxWidth - 14.dp) / 2
-                cards.chunked(2).forEach { rowCards ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        rowCards.forEach { card ->
-                            VideoGridCard(
-                                card = card,
-                                modifier = Modifier.width(cardWidth),
-                                onClick = { onCardClick(card) },
-                                onDownload = { onCardDownload(card) }
-                            )
-                        }
-                        if (rowCards.size == 1) {
-                            Spacer(Modifier.width(cardWidth))
+
+            showFeedError -> item(span = { GridItemSpan(maxLineSpan) }) {
+                FeedMessage(
+                    title = "Couldn't load trending",
+                    message = feedError ?: "",
+                    actionLabel = "Retry",
+                    onAction = onRetryFeed,
+                    onCopyError = onCopyFeedError
+                )
+            }
+
+            cards.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                FeedMessage(
+                    title = "Nothing to show yet",
+                    message = "Search for a video above, or paste a link with the centre button.",
+                    actionLabel = null,
+                    onAction = null
+                )
+            }
+
+            else -> {
+                items(
+                    items = cards,
+                    key = { card -> "${card.url ?: ""}|${card.title}" }
+                ) { card ->
+                    VideoGridCard(
+                        card = card,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onCardClick(card) },
+                        onDownload = { onCardDownload(card) }
+                    )
+                }
+                // Footer: spinner while the next page loads, otherwise a
+                // manual "Load more" fallback (auto-load also fires above).
+                if (isLoadingMore || hasMore) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isLoadingMore) {
+                                CircularProgressIndicator(
+                                    color = SDColors.BrandRed,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            } else {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(SDColors.BrandGradient)
+                                        .clickable { onLoadMore() }
+                                        .padding(horizontal = 22.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        "Load more videos",
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
                 }
             }
         }
-
-        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -1220,8 +1360,12 @@ private fun TrendingScreen(
     onRetry: () -> Unit,
     onCopyErrorReport: () -> Unit,
     onPlay: (VideoCard) -> Unit,
-    onDownload: (VideoCard) -> Unit
+    onDownload: (VideoCard) -> Unit,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit
 ) {
+    val trendingListState = rememberLazyListState()
     Column(
         Modifier
             .fillMaxSize()
@@ -1272,8 +1416,20 @@ private fun TrendingScreen(
                 // Lazy list: only on-screen rows are composed, which
                 // keeps startup and scrolling fast on small phones
                 // (a scroll Column would build every row up front).
+                // Scrolling near the end appends the next trending page.
+                val nearEnd by remember {
+                    derivedStateOf {
+                        val info = trendingListState.layoutInfo
+                        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 4
+                    }
+                }
+                LaunchedEffect(nearEnd, hasMore, isLoadingMore, cards.size) {
+                    if (nearEnd && hasMore && !isLoadingMore) onLoadMore()
+                }
                 LazyColumn(
-                    Modifier
+                    state = trendingListState,
+                    modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
@@ -1288,6 +1444,38 @@ private fun TrendingScreen(
                             onDownload = { onDownload(card) }
                         )
                         Spacer(Modifier.height(12.dp))
+                    }
+                    if (isLoadingMore || hasMore) {
+                        item {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        color = SDColors.BrandRed,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                } else {
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(SDColors.BrandGradient)
+                                            .clickable { onLoadMore() }
+                                            .padding(horizontal = 22.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            "Load more videos",
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     item { Spacer(Modifier.height(4.dp)) }
                 }
