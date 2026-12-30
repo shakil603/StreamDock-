@@ -145,14 +145,14 @@ object ShareId {
     fun forUrl(url: String): String {
         if (url.isBlank()) return ""
         // FNV-1a 32-bit hash of the URL, then encode in a compact base32-ish
-        // alphabet so the ID is short, uppercase and unambiguous.
+        // alphabet so the ID is short, uppercase and unambiguous. Kotlin Int
+        // arithmetic already wraps at 32 bits, so no masking is needed.
         var hash = 0x811c9dc5
         for (c in url) {
             hash = (hash xor c.code) * 0x01000193
-            hash = hash and 0xFFFFFFFF
         }
         val sb = StringBuilder(8)
-        var v = hash.toInt()
+        var v = hash
         for (i in 0 until 6) {
             sb.append(ALPHABET[v and 31])
             v = v ushr 5
@@ -162,7 +162,7 @@ object ShareId {
 
     /** A shareable link that carries the ID, for copying/sharing. */
     fun shareLink(url: String, id: String): String {
-        val base = url.trim().removeTrailingSlash()
+        val base = url.trim().trimEnd('/')
         return "$base#sd-$id"
     }
 }
