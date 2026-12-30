@@ -222,13 +222,28 @@ jobs:
           path: /tmp/build-output.log
           if-no-files-found: ignore
 
-      - name: Upload StreamDock APK
+      # One artifact per flavor so users download only the APK their
+      # phone needs (arm64 is roughly half the universal APK's size).
+      - name: Upload arm64 APK (recommended, smallest)
         uses: actions/upload-artifact@v4
         with:
-          name: StreamDock-APK
-          path: |
-            app/build/outputs/apk/arm64/release/*.apk
-            app/build/outputs/apk/armv7/release/*.apk
-            app/build/outputs/apk/universal/release/*.apk
+          name: StreamDock-APK-arm64
+          path: app/build/outputs/apk/arm64/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload armv7 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamDock-APK-armv7
+          path: app/build/outputs/apk/armv7/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload universal APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamDock-APK-universal
+          path: app/build/outputs/apk/universal/release/*.apk
           if-no-files-found: error
           retention-days: 30
