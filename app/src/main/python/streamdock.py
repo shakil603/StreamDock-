@@ -10,16 +10,46 @@
 # audio-only pairs are merged on-device with MediaMuxer.
 
 import json
+import logging
 
 import yt_dlp
 
 
-def _base_opts(extra=None):
+class _CollectLogger:
+    """Captures yt-dlp's own log lines so the real cause of a failed
+    extraction is returned to Kotlin instead of a generic error. yt-dlp
+    logs a lot of detail to stderr; without this the bridge only sees the
+    final exception, which often hides the actual network/SSL/extractor
+    problem."""
+
+    def __init__(self):
+        self.lines = []
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        self.lines.append("warn: {}".format(msg))
+
+    def error(self, msg):
+        self.lines.append("error: {}".format(msg))
+
+
+def _base_opts(extra=None, logger=None):
     opts = {
         "quiet": True,
         "no_warnings": True,
+        "no_color": True,
+        "noprogress": True,
         "noplaylist": True,
         "skip_download": True,
+        # Android/Chaquopy SSL stacks sometimes reject the site's cert
+        # chain; skip verification so extraction still works on devices
+        # with stale or missing CA stores.
+        "no_check_certificate": True,
         "socket_timeout": 20.0,
         "retries": 3,
         "fragment_retries": 3,
@@ -29,9 +59,12 @@ def _base_opts(extra=None):
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                 "Chrome/124.0.0.0 Mobile Safari/537.36"
-            )
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
         },
     }
+    if logger is not None:
+        opts["logger"] = logger
     if extra:
         opts.update(extra)
     return opts
@@ -109,11 +142,12 @@ def _error(message):
 
 def extract_info(url):
     """Resolve one URL to a sanitized info dict (JSON string)."""
+    logger = _CollectLogger()
     try:
-        with yt_dlp.YoutubeDL(_base_opts()) as ydl:
+        with yt_dlp.YoutubeDL(_base_opts(logger=logger)) as ydl:
             info = ydl.extract_info(url, download=False)
         if not info:
-            return _error("Nothing was found at this link.")
+            return _error(_tail(logger, "Nothing was found at this link."))
 
         # Playlist/channel/tab URLs: follow the first playable entry. With
         # noplaylist enabled yt-dlp usually does this already, but some
@@ -141,21 +175,32 @@ def extract_info(url):
                 else:
                     target = first.get("webpage_url") or first.get("url") or ""
                     if target:
-                        with yt_dlp.YoutubeDL(_base_opts()) as ydl:
+                        with yt_dlp.YoutubeDL(_base_opts(logger=logger)) as ydl:
                             info = ydl.extract_info(target, download=False)
                         if not info:
-                            return _error("Could not open the first item in this playlist.")
+                            return _error(
+                                _tail(logger, "Could not open the first item in this playlist.")
+                            )
                     else:
                         info = first
 
         cleaned = _clean_info(info)
         if not cleaned:
-            return _error("Nothing was found at this link.")
+            return _error(_tail(logger, "Nothing was found at this link."))
         return _json(cleaned)
     except yt_dlp.utils.DownloadError as exc:
-        return _error(str(exc))
+        return _error(_tail(logger, str(exc)))
     except Exception as exc:  # Keep the bridge total; Kotlin shows this error.
-        return _error("{}: {}".format(type(exc).__name__, exc))
+        return _error(_tail(logger, "{}: {}".format(type(exc).__name__, exc)))
+
+
+def _tail(logger, fallback):
+    """Return the most useful yt-dlp log lines, or [fallback] if none."""
+    if logger and logger.lines:
+        # Last few lines usually carry the real cause (SSL, bot check,
+        # extractor error). Cap to keep the error readable.
+        return " | ".join(logger.lines[-4:])
+    return fallback
 
 
 def engine_version():

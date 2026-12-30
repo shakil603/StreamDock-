@@ -5,9 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.MediaController
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -360,12 +363,19 @@ fun OptionsSheet(
 }
 
 /**
- * Full-screen in-app video player (platform VideoView, no extra
- * dependency). Used for the detail sheet's Watch preview and for
- * playing downloaded videos from the Library. [url] may be an http(s)
- * stream URL or a content:// URI of a downloaded file. [sourceUrl],
- * when given, is the original watch page offered as a fallback if the
- * stream itself cannot be played in-app.
+ * Full-screen in-app video player backed by an Android [WebView] (no extra
+ * dependency). Loading the original watch page in a WebView lets each
+ * platform's own web player play the media the way that platform plays it
+ * (YouTube, Facebook, etc. render their player inside the page). Used for
+ * the detail sheet's Watch preview, for previewing a card from the feed,
+ * and for playing downloaded videos from the Library.
+ *
+ * [url] may be an http(s) stream URL or a content:// URI of a downloaded
+ * file. [sourceUrl], when given, is the original watch page and is loaded
+ * in the WebView when it is an http(s) URL (so the platform player runs);
+ * a bare http stream URL is loaded directly, and a local content:// file
+ * (Library) falls back to the external-open option because a WebView
+ * cannot play local files.
  */
 @Composable
 fun VideoPlayerDialog(
@@ -377,7 +387,12 @@ fun VideoPlayerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var errorText by remember(url) { mutableStateOf<String?>(null) }
+    var errorText by remember(url, sourceUrl) { mutableStateOf<String?>(null) }
+    // The URL a WebView can actually load: prefer the watch page (so the
+    // platform's own player runs), then the direct stream URL. A local
+    // content:// file cannot be played by a WebView.
+    val webUrl = sourceUrl?.takeIf { it.startsWith("http") }
+        ?: url.takeIf { it.startsWith("http") }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -451,9 +466,6 @@ fun VideoPlayerDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                // Some platforms only play certain media through
-                                // their own player/app. Offer a direct hand-off to
-                                // whatever app on the device can play the stream.
                                 if (url.startsWith("http")) {
                                     Box(
                                         Modifier
@@ -481,25 +493,71 @@ fun VideoPlayerDialog(
                             }
                         }
                     }
-                } else {
+                } else if (webUrl != null) {
+                    // WebView renders the platform's own player page.
                     AndroidView(
                         factory = { ctx ->
-                            VideoView(ctx).apply {
-                                setVideoURI(Uri.parse(url))
-                                setOnErrorListener { _, _, _ ->
-                                    errorText = "This stream could not be played inside the app. " +
-                                        "Try the Download button instead, or open the original page in your browser."
-                                    true
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.allowFileAccess = true
+                                settings.allowContentAccess = true
+                                webViewClient = object : WebViewClient() {
+                                    override fun onReceivedError(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                        error: WebResourceError
+                                    ) {
+                                        errorText = "This page could not be loaded in the player. " +
+                                            "Try the Download button, or open the original page in your browser."
+                                    }
                                 }
-                                setOnPreparedListener { it.start() }
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
+                                webChromeClient = WebChromeClient()
+                                loadUrl(webUrl)
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
-                        onRelease = { view -> view.stopPlayback() }
+                        onRelease = { view -> view.destroy() }
                     )
+                } else {
+                    // Local content:// file (Library): a WebView cannot play
+                    // it, so offer the external hand-off directly.
+                    Column(
+                        Modifier
+                            .align(Alignment.Center)
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "This downloaded file plays in another app.",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        if (onOpenExternally != null) {
+                            Spacer(Modifier.height(16.dp))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(25.dp))
+                                    .background(SDColors.BrandGradientDiagonal)
+                                    .clickable {
+                                        onOpenExternally()
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 22.dp, vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Open in another app",
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (!hasSound) {
@@ -1068,7 +1126,7 @@ private fun shareOrCopy(context: Context, text: String) {
  * formats only work in the platform's own player). Falls back to the
  * browser if no media app is available.
  */
-private fun openStreamExternally(context: Context, url: String) {
+internal fun openStreamExternally(context: Context, url: String) {
     val intent = Intent(Intent.ACTION_VIEW).apply {
         data = Uri.parse(url)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
