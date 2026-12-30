@@ -5,6 +5,7 @@ import android.os.Build
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -644,14 +645,63 @@ object NewPipeYouTubeEngine {
             }
         }
 
+    /**
+     * One long, lazily-paged video list (search results or a trending
+     * kiosk). The UI asks for pages one at a time as the user scrolls, so
+     * Home/Search/Trending show a genuinely long list instead of a single
+     * short page. Pages are de-duplicated by watch URL (YouTube loves to
+     * repeat items across continuation pages). Calls are serialised with
+     * a mutex because a ListExtractor is not thread-safe.
+     */
+    class Pager internal constructor(
+        private val extractor: ListExtractor<InfoItem>,
+        firstPage: ListExtractor.InfoItemsPage<InfoItem>
+    ) {
+        private val mutex = kotlinx.coroutines.sync.Mutex()
+        private var pendingPage: ListExtractor.InfoItemsPage<InfoItem>? = firstPage
+        private var nextToken: org.schabi.newpipe.extractor.Page? = firstPage.nextPage
+        private val seenUrls = mutableSetOf<String>()
+
+        /** True while YouTube says another continuation page exists. */
+        var hasMore: Boolean = firstPage.hasNextPage()
+            private set
+
+        /** Cards of the next page (empty when the list is exhausted). */
+        suspend fun loadNext(): List<VideoCard> = mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val page = pendingPage ?: run {
+                    val token = nextToken ?: return@withContext emptyList()
+                    try {
+                        extractor.getPage(token)
+                    } catch (t: Throwable) {
+                        // A failed continuation just ends the list; the
+                        // cards already on screen stay untouched.
+                        DiagnosticLog.error("newpipe paginate", t)
+                        hasMore = false
+                        return@withContext emptyList()
+                    }
+                }
+                pendingPage = null
+                hasMore = page.hasNextPage()
+                nextToken = if (hasMore) page.nextPage else null
+                toCards(page.items).filter { card ->
+                    val key = card.url ?: card.title
+                    seenUrls.add(key)
+                }
+            }
+        }
+    }
+
     /** Keyword search via NewPipeExtractor's YouTube search extractor. */
-    suspend fun search(context: Context, query: String): List<VideoCard> =
+    suspend fun searchPager(context: Context, query: String): Pager =
         withContext(Dispatchers.IO) {
             init(context)
             try {
                 val extractor = ServiceList.YouTube.getSearchExtractor(query)
                 extractor.fetchPage()
-                toCards(paginate(extractor, 60))
+                val first = extractor.initialPage
+                    ?: throw IOException("YouTube search returned no page")
+                Pager(extractor, first)
             } catch (t: Throwable) {
                 // Throwable, not just Exception: a missing/broken class in
                 // the JS engine (LinkageError etc.) must become a normal
@@ -666,7 +716,7 @@ object NewPipeYouTubeEngine {
      * deprecated by YouTube in 2025, so category trending kiosks (Music,
      * Gaming, ...) are tried as well.
      */
-    suspend fun trending(context: Context): List<VideoCard> =
+    suspend fun trendingPager(context: Context): Pager =
         withContext(Dispatchers.IO) {
             init(context)
             // Kiosk ids are lower-case in current extractor versions
@@ -694,11 +744,11 @@ object NewPipeYouTubeEngine {
                 try {
                     val extractor = ServiceList.YouTube.kioskList.getExtractorById(id, null)
                     extractor.fetchPage()
-                    // Paginate so the trending grid shows many videos (like
-                    // Vidmate/Snaptube), not just the first page.
-                    val items = paginate(extractor, 60)
-                    val cards = toCards(items.filterIsInstance<InfoItem>())
-                    if (cards.isNotEmpty()) return@withContext cards
+                    val first = extractor.initialPage ?: continue
+                    // A kiosk whose first page has no playable videos is
+                    // useless as a feed; try the next candidate instead.
+                    if (toCards(first.items).isEmpty() && !first.hasNextPage()) continue
+                    return@withContext Pager(extractor, first)
                 } catch (t: Throwable) {
                     DiagnosticLog.error("newpipe trending ($id)", t)
                     lastError = t
@@ -805,42 +855,6 @@ object NewPipeYouTubeEngine {
         )
     }
 
-    /**
-     * Walk a NewPipeExtractor list (search/kiosk) across several pages so
-     * the feed shows many videos like Vidmate/Snaptube, not just the first
-     * page (~10-20 items). [extractor] must already have fetchPage() run.
-     * Stops early when [maxItems] are collected or the list is exhausted.
-     */
-    private suspend fun <T : InfoItem> paginate(
-        extractor: ListExtractor<T>,
-        maxItems: Int
-    ): List<T> =
-        withContext(Dispatchers.IO) {
-            val items = mutableListOf<T>()
-            // The initial page is already fetched; read it and follow
-            // nextPage tokens via getPage() until we have enough or the
-            // list ends. A page guard prevents runaway loops on buggy
-            // continuation tokens.
-            var page: ListExtractor.InfoItemsPage<T> = extractor.initialPage
-                ?: return@withContext emptyList()
-            items.addAll(page.items)
-            var guard = 0
-            while (page.hasNextPage() && items.size < maxItems && guard < 8) {
-                val nextToken = page.nextPage ?: break
-                page = try {
-                    extractor.getPage(nextToken)
-                } catch (t: Throwable) {
-                    // A failed continuation just ends the walk; we keep what
-                    // we have so a transient page error doesn't blank the feed.
-                    DiagnosticLog.error("newpipe paginate", t)
-                    break
-                }
-                items.addAll(page.items)
-                guard++
-            }
-            items.take(maxItems)
-        }
-
     private fun toCards(items: List<InfoItem>): List<VideoCard> =
         items.mapNotNull { item ->
             val s = item as? StreamInfoItem ?: return@mapNotNull null
@@ -861,7 +875,7 @@ object NewPipeYouTubeEngine {
                 url = url,
                 viewCount = if (s.viewCount > 0) s.viewCount else 0L
             )
-        }.take(24)
+        }
 
     private fun buildResolved(
         metadata: FetchedMetadata,
@@ -1105,8 +1119,8 @@ object NewPipeYouTubeEngine {
  * search/trending stay on NewPipeExtractor.)
  */
 object TrendingFetcher {
-    suspend fun fetchTrending(context: Context): List<VideoCard> =
-        NewPipeYouTubeEngine.trending(context)
+    suspend fun createPager(context: Context): NewPipeYouTubeEngine.Pager =
+        NewPipeYouTubeEngine.trendingPager(context)
 }
 
 /**
