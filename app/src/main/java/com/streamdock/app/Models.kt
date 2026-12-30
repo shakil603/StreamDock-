@@ -142,17 +142,21 @@ data class ActiveDownload(
 object ShareId {
     private const val ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ" // no I/L confusion
 
+    // FNV-1a 32-bit offset basis. Stored as Int (not Long): the high bit is
+    // intentional and Kotlin Int arithmetic wraps at 32 bits on overflow.
+
     fun forUrl(url: String): String {
         if (url.isBlank()) return ""
         // FNV-1a 32-bit hash of the URL, then encode in a compact base32-ish
-        // alphabet so the ID is short, uppercase and unambiguous.
-        var hash = 0x811c9dc5
+        // alphabet so the ID is short, uppercase and unambiguous. The offset
+        // basis 0x811c9dc5 exceeds Int.MAX_VALUE, so it is forced to Int
+        // explicitly; Kotlin Int arithmetic wraps at 32 bits on overflow.
+        var hash: Int = 0x811c9dc5.toInt()
         for (c in url) {
             hash = (hash xor c.code) * 0x01000193
-            hash = hash and 0xFFFFFFFF
         }
         val sb = StringBuilder(8)
-        var v = hash.toInt()
+        var v = hash
         for (i in 0 until 6) {
             sb.append(ALPHABET[v and 31])
             v = v ushr 5
@@ -162,7 +166,7 @@ object ShareId {
 
     /** A shareable link that carries the ID, for copying/sharing. */
     fun shareLink(url: String, id: String): String {
-        val base = url.trim().removeTrailingSlash()
+        val base = url.trim().trimEnd('/')
         return "$base#sd-$id"
     }
 }
