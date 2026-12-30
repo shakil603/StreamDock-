@@ -8,7 +8,8 @@ enum class Platform(val label: String, val homeUrl: String) {
     FACEBOOK("Facebook", "https://www.facebook.com"),
     INSTAGRAM("Instagram", "https://www.instagram.com"),
     TIKTOK("TikTok", "https://www.tiktok.com"),
-    TWITTER("Twitter", "https://twitter.com")
+    TWITTER("Twitter", "https://twitter.com"),
+    BILIBILI("Bilibili", "https://www.bilibili.com")
 }
 
 /** Bottom navigation tabs. The centre button is an action, not a tab. */

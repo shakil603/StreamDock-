@@ -3,8 +3,8 @@
 ![Reference design](download.png)
 
 `download.png` ডিজাইন অনুযায়ী বানানো একটি Android ডাউনলোডার অ্যাপ। সাদা
-ব্যাকগ্রাউন্ড, উপরে সার্চ বার, YouTube / Facebook / Instagram / TikTok /
-Twitter প্ল্যাটফর্ম চিপস, Trending Now গ্রিড, বড় লাল ডাউনলোড বাটন এবং
+ব্যাকগ্রাউন্ড, উপরে সার্চ বার, YouTube / Bilibili / Facebook / Instagram /
+TikTok / Twitter প্ল্যাটফর্ম চিপস, Trending Now গ্রিড, বড় লাল ডাউনলোড বাটন এবং
 Library / Me tabs রয়েছে।
 
 APK **GitHub Actions**-এ বিল্ড হয়; কোড push করলেই অটোমেটিক বিল্ড শুরু হয়।
@@ -49,16 +49,19 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
   fallback নেই). YouTube লিংক resolve-এ NewPipe আগে চেষ্টা করে; কোনো stream
   না পেলে bundled **yt-dlp** fallback ব্যবহার হয় এবং detail sheet-এ
   কোন engine দিয়ে options এসেছে তা লেখা থাকে.
-- **অন্যান্য প্ল্যাটফর্ম** — Facebook / Instagram / TikTok / X / অন্য supported
-  site-এর লিংক paste করুন; extraction একদম **yt-dlp (Python)** দিয়ে,
-  Chaquopy-তে অ্যাপের ভেতরেই চলে.
+- **অন্যান্য প্ল্যাটফর্ম** — Bilibili / Facebook / Instagram / TikTok / X / অন্য
+  yt-dlp-supported site-এর লিংক paste করুন; extraction **yt-dlp (Python)** দিয়ে,
+  Chaquopy-তে অ্যাপের ভেতরেই চলে. YouTube-এর পাশাপাশি Bilibili-র জন্যও আলাদা
+  platform chip আছে.
 - **Share to StreamDock** — অন্য অ্যাপ থেকে লিংক share করলেই download option
   খুলবে.
-- **ভিডিও দেখুন (Watch)** — কোনো card বা লিংক খুললে detail sheet-এ আসল
-  **title ও full description** (Read more দিয়ে পুরোটা, long-press করে copy
-  করা যায়) দেখা যায়, আর **Watch now** বাটনে / thumbnail-এ tap করলে
-  ভিডিও অ্যাপের ভেতরেই play হয়. Download করা ভিডিও Library থেকে tap
-  করলেও in-app player-এ play হয় ("Open in another app" option-ও আছে).
+- **একটি native audio/video player** — পুরনো embedded WebView player সরিয়ে
+  AndroidX Media3-ভিত্তিক নিজস্ব player: YouTube/Bilibili-সহ supported URL
+  resolve করে চলে, এবং downloaded local audio/video-ও একই player-এ চলে.
+  Seek, pause/play, audio focus, adaptive/HLS playback, আলাদা audio+video
+  track playback, এবং player-এর track/speed controls রয়েছে. Original platform
+  URL দরকার হলে আলাদা করে open করা যায়; প্রত্যেক সাইটে playback extraction
+  availability ও DRM/login restrictions-এর ওপর নির্ভরশীল.
 - **কোয়ালিটি অপশন** — With sound (progressive), Video + Audio merge
   (MP4/M4A), এবং Audio only। Merge ফোনেই হয় (MediaMuxer); unsupported
   merge হলে video-only ফাইল silently save করা হয় না, clear error দেখায়.

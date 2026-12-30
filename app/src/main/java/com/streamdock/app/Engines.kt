@@ -139,6 +139,7 @@ object UrlUtils {
             matches("vimeo.com") -> "Vimeo"
             matches("dailymotion.com") -> "Dailymotion"
             matches("twitch.tv") -> "Twitch"
+            matches("bilibili.com") || matches("bilibili.tv") -> "Bilibili"
             else -> host
         }
     }
