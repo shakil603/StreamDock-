@@ -27,15 +27,31 @@ android {
         applicationId = "com.streamdock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.2.0"
-        // Python (Chaquopy) is built per-ABI at build time. arm64-v8a covers
-        // virtually every modern phone, x86_64 covers emulators, and
-        // armeabi-v7a covers older 32-bit phones (many budget devices on
-        // Android 8-11). Without armeabi-v7a the APK refuses to install on
-        // those phones at all ("App not installed").
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        versionCode = 8
+        versionName = "1.2.1"
+        // Native ABIs are chosen per product flavor below (arm64 /
+        // armv7 / universal) instead of one fat APK containing every ABI.
+    }
+
+    // Per-ABI product flavors (Chaquopy recommends flavors for this:
+    // splits.abi cannot be combined with the ndk.abiFilters Chaquopy
+    // needs). arm64 is the small download for virtually every modern
+    // phone; armv7 keeps older 32-bit phones installable (without it
+    // those phones refuse the APK entirely); universal is the
+    // one-size-fits-all fallback. CI builds all three.
+    flavorDimensions += "abi"
+    productFlavors {
+        create("arm64") {
+            dimension = "abi"
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        create("armv7") {
+            dimension = "abi"
+            ndk { abiFilters += "armeabi-v7a" }
+        }
+        create("universal") {
+            dimension = "abi"
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         }
     }
 
@@ -116,12 +132,12 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Image loading for video thumbnails (YouTube search results, library).
-    implementation("io.coil-kt:coil-compose:2.7.0")
+    // Thumbnails use the tiny in-app loader in Thumbs.kt (existing
+    // OkHttp client + downsampling + LruCache) instead of an
+    // image-loading library: smaller APK, faster cold start.
 
     // HTTP client used by the extractors and the downloader.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
@@ -133,9 +149,16 @@ dependencies {
     // v0.27.1 carries the current YouTube player clients: 0.26.x clients
     // were rejected by YouTube (SABR enforcement), which made every
     // YouTube link fail with "Could not get any stream".
-    implementation("com.github.teamnewpipe:newpipeextractor:v0.27.1")
-    // jsoup (pulled in by NewPipeExtractor) optionally uses RE2/J for regexes.
-    implementation("com.google.re2j:re2j:1.8")
+    implementation("com.github.teamnewpipe:newpipeextractor:v0.27.1") {
+        // rhino-engine only provides the javax.script.ScriptEngine
+        // wrapper, which the extractor never uses (it drives the Rhino
+        // core Context API directly) and which cannot work on Android
+        // anyway. Excluding it keeps the APK lean.
+        exclude(group = "org.mozilla", module = "rhino-engine")
+    }
+    // NOTE: no RE2/J. jsoup works without it (falls back to the
+    // platform regex engine); a lean APK matters more here than RE2's
+    // catastrophic-backtracking protection.
 
 
     // _nio (not plain desugar_jdk_libs): backports the java.nio /

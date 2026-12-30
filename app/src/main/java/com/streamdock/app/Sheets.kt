@@ -56,7 +56,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
 
 /** UI state of the resolve/download bottom sheet area. */
 sealed interface ResolveSheetState {
@@ -122,12 +121,9 @@ fun OptionsSheet(
                         .clickable(enabled = playable != null) { showPlayer = true }
                 ) {
                     if (media.thumbUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = media.thumbUrl,
+                        RemoteThumb(
+                            url = media.thumbUrl,
                             contentDescription = media.title,
-                            contentScale = ContentScale.Crop,
-                            placeholder = painterResource(R.drawable.thumb_placeholder),
-                            error = painterResource(R.drawable.thumb_placeholder),
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {

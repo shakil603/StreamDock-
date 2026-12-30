@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -75,7 +77,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
@@ -1043,12 +1044,9 @@ private fun VideoGridCard(
                 .aspectRatio(1.58f)
                 .clip(RoundedCornerShape(18.dp))
         ) {
-            AsyncImage(
-                model = card.thumbUrl,
+            RemoteThumb(
+                url = card.thumbUrl,
                 contentDescription = card.title,
-                contentScale = ContentScale.Crop,
-                placeholder = painterResource(R.drawable.thumb_placeholder),
-                error = painterResource(R.drawable.thumb_placeholder),
                 modifier = Modifier.fillMaxSize()
             )
             if (card.duration.isNotBlank()) {
@@ -1204,7 +1202,6 @@ private fun TrendingScreen(
             .fillMaxSize()
             .background(Color.White)
             .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(14.dp))
@@ -1247,13 +1244,25 @@ private fun TrendingScreen(
             }
 
             else -> {
-                cards.forEachIndexed { index, card ->
-                    TrendingRow(rank = index + 1, card = card, onDownload = { onDownload(card) })
-                    Spacer(Modifier.height(12.dp))
+                // Lazy list: only on-screen rows are composed, which
+                // keeps startup and scrolling fast on small phones
+                // (a scroll Column would build every row up front).
+                LazyColumn(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    itemsIndexed(
+                        items = cards,
+                        key = { _, card -> "${card.url}|${card.title}" }
+                    ) { index, card ->
+                        TrendingRow(rank = index + 1, card = card, onDownload = { onDownload(card) })
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    item { Spacer(Modifier.height(4.dp)) }
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -1276,12 +1285,9 @@ private fun TrendingRow(rank: Int, card: VideoCard, onDownload: () -> Unit) {
                 .height(68.dp)
                 .clip(RoundedCornerShape(12.dp))
         ) {
-            AsyncImage(
-                model = card.thumbUrl,
+            RemoteThumb(
+                url = card.thumbUrl,
                 contentDescription = card.title,
-                contentScale = ContentScale.Crop,
-                placeholder = painterResource(R.drawable.thumb_placeholder),
-                error = painterResource(R.drawable.thumb_placeholder),
                 modifier = Modifier.fillMaxSize()
             )
             Box(

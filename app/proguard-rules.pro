@@ -14,7 +14,7 @@
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
 
-# OkHttp / Coil
+# OkHttp
 -dontwarn okhttp3.**
 -dontwarn okio.**
 
