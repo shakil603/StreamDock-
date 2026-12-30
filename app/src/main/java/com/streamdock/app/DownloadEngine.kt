@@ -345,7 +345,9 @@ class DownloadService : Service() {
         cancelRequested = false
         val isAudio = request.kind == OptionKind.AUDIO || request.mime.startsWith("audio/")
         val displayName = Formatters.sanitizeFileName(request.title, request.ext)
-        val saveDirLabel = if (isAudio) "Music/StreamDock" else "Movies/StreamDock"
+        // Every file — video or audio — lands in the same app-named
+        // folder on shared storage: StreamDock/
+        val saveDirLabel = "StreamDock"
 
         var createdUri: Uri? = null
         var lastNotifyMs = 0L
@@ -769,7 +771,7 @@ class DownloadService : Service() {
     }
 }
 
-/** Writes finished files into Movies/StreamDock (video) or Music/StreamDock (audio). */
+/** Writes finished files into the app-named folder StreamDock (video and audio alike). */
 object MediaSaver {
 
     data class CreatedMedia(val uri: Uri, val stream: OutputStream)
@@ -778,7 +780,7 @@ object MediaSaver {
         return if (Build.VERSION.SDK_INT >= 29) {
             createModern(context, displayName, mime, isAudio)
         } else {
-            createLegacy(context, displayName, mime, isAudio)
+            createLegacy(context, displayName, mime)
         }
     }
 
@@ -791,10 +793,9 @@ object MediaSaver {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(
-                MediaStore.MediaColumns.RELATIVE_PATH,
-                if (isAudio) "Music/StreamDock" else "Movies/StreamDock"
-            )
+            // Single app-named folder on shared storage for both video
+            // and audio: StreamDock/
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "StreamDock")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val collection = if (isAudio) {
@@ -833,13 +834,14 @@ object MediaSaver {
     private fun createLegacy(
         context: Context,
         displayName: String,
-        mime: String,
-        isAudio: Boolean
+        mime: String
     ): CreatedMedia? {
-        val baseDir = Environment.getExternalStoragePublicDirectory(
-            if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
-        )
-        val dir = File(baseDir, "StreamDock").apply { mkdirs() }
+        // Same single app-named folder at the root of shared storage as the
+        // modern (API 29+) path: StreamDock/
+        val dir = File(
+            Environment.getExternalStorageDirectory(),
+            "StreamDock"
+        ).apply { mkdirs() }
         var file = File(dir, displayName)
         var counter = 1
         while (file.exists()) {
