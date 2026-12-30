@@ -1126,7 +1126,7 @@ private fun shareOrCopy(context: Context, text: String) {
  * formats only work in the platform's own player). Falls back to the
  * browser if no media app is available.
  */
-private fun openStreamExternally(context: Context, url: String) {
+internal fun openStreamExternally(context: Context, url: String) {
     val intent = Intent(Intent.ACTION_VIEW).apply {
         data = Uri.parse(url)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

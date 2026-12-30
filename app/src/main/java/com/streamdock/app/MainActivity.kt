@@ -687,15 +687,19 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
 
         // Feed card preview: the WebView loads the original watch page so
         // the platform's own player runs, exactly as it does on the site.
-        playingCard?.let { card ->
-            VideoPlayerDialog(
-                title = card.title,
-                url = card.url,
-                hasSound = true,
-                sourceUrl = card.url,
-                onOpenExternally = { openStreamExternally(context, card.url) },
-                onDismiss = { playingCard = null }
-            )
+        val cardToPlay = playingCard
+        if (cardToPlay != null) {
+            val cardUrl = cardToPlay.url
+            if (cardUrl != null) {
+                VideoPlayerDialog(
+                    title = cardToPlay.title,
+                    url = cardUrl,
+                    hasSound = true,
+                    sourceUrl = cardUrl,
+                    onOpenExternally = { openStreamExternally(context, cardUrl) },
+                    onDismiss = { playingCard = null }
+                )
+            }
         }
     }
 }
