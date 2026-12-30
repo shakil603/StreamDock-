@@ -42,7 +42,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -180,12 +179,9 @@ private fun LibraryRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (item.thumbUrl.isNotBlank()) {
-            AsyncImage(
-                model = item.thumbUrl,
+            RemoteThumb(
+                url = item.thumbUrl,
                 contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                placeholder = painterResource(R.drawable.thumb_placeholder),
-                error = painterResource(R.drawable.thumb_placeholder),
                 modifier = Modifier
                     .width(96.dp)
                     .height(62.dp)

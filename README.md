@@ -16,7 +16,10 @@ APK **GitHub Actions**-এ বিল্ড হয়; কোড push করল�
 1. এই রিপোর **Actions** ট্যাবে যান.
 2. **Build Android APK** ওয়ার্কফ্লোর সর্বশেষ successful run-টিতে ক্লিক করুন.
 3. নিচে **Artifacts** সেকশনে `StreamDock-APK` নামের ফাইলটি ডাউনলোড করুন (zip).
-4. Zip খুলে `app-release.apk` পেয়ে যাবেন — ফোনে install করুন.
+4. Zip-এর ভিতরে তিনটা APK পাবেন — ফোন অনুযায়ী বেছে নিন:
+   - `app-arm64-release.apk` — **সবচেয়ে ছোট; আধুনিক প্রায় সব ফোনের জন্য এটাই নিন** (2019 সালের পরের প্রায় সব ফোন, Galaxy A সিরিজসহ)।
+   - `app-armv7-release.apk` — পুরনো 32-bit ফোনের জন্য।
+   - `app-universal-release.apk` — নিশ্চিত না হলে এটা (সব ফোনে চলে, তবে সাইজে সবচেয়ে বড়)।
 
 > প্রথমবার install-এর সময় Android "unknown sources" অনুমতি চাইতে পারে;
 > সেটা Allow করলেই হবে.
@@ -64,6 +67,7 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 - **Library tab** — ডাউনলোড করা ফাইল: in-app Play, অন্য অ্যাপে Open, Delete.
   Video যায়
   `Movies/StreamDock`-এ, Audio যায় `Music/StreamDock`-এ.
+- **হালকা ও দ্রুত** — per-ABI APK (arm64 build-ই সবচেয়ে ছোট), Coil-এর বদলে নিজস্ব হালকা thumbnail loader (downsample + cache), startup-এর ভারী কাজ background thread-এ, Trending তালিকা lazy — কম MB, দ্রুত scroll ও start.
 - **Report a problem** — **Me → Report a problem** থেকে সমস্যা লিখে report
   preview দেখুন এবং **Copy report** চাপুন. Error sheet ও failed download-এও
   **Copy error report** button আছে. অ্যাপ হঠাৎ বন্ধ (crash) হলে পরের বার
@@ -132,6 +136,7 @@ keyPassword=your-key-password
 app/src/main/java/com/streamdock/app/
 ├── MainActivity.kt      # Home / Trending / BottomBar + resolve/search flow
 ├── Sheets.kt            # Quality options, paste-link, errors & copyable reports
+├── Thumbs.kt            # Lightweight thumbnail loader (downsample + LruCache)
 ├── ReportProblemSheet.kt # Manual problem report + clipboard copy
 ├── ProblemReport.kt     # Local diagnostic report builder
 ├── CrashReporter.kt     # Uncaught-crash capture; popup + copyable report next launch

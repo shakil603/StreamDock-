@@ -159,6 +159,14 @@ jobs:
             exit "$BUILD_EXIT"
           fi
 
+      # Surface each flavor APK's size in the run annotations so the
+      # effect of size changes is visible without downloading artifacts.
+      - name: Report APK sizes
+        run: |
+          for f in $(find app/build/outputs/apk -name "*.apk" | sort); do
+            echo "::notice::APK_SIZE $(stat -c%s "$f") bytes $f"
+          done
+
       # Diagnostic only (never blocks the APK): runs the live YouTube
       # extractor smoke test against the exact video from the bug report
       # ("Could not get any stream" for a public video). Requires network
@@ -172,7 +180,7 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          ./gradlew --no-daemon --no-parallel :app:testReleaseUnitTest --tests "com.streamdock.app.ExtractorSmokeTest" --stacktrace 2>&1 | tee /tmp/smoke.log
+          ./gradlew --no-daemon --no-parallel :app:testArm64ReleaseUnitTest --tests "com.streamdock.app.ExtractorSmokeTest" --stacktrace 2>&1 | tee /tmp/smoke.log
           SMOKE_EXIT=${PIPESTATUS[0]}
           echo "smoke_exit=$SMOKE_EXIT"
           grep -E "SMOKE|ExtractorSmokeTest|AssertionError|FAILED|failed|Exception|What went wrong|Execution failed|No tests|Sign in|bot|Could not|tests completed" /tmp/smoke.log | head -35 | while IFS= read -r line; do echo "::error::SMOKE: $line"; done || true
@@ -193,7 +201,9 @@ jobs:
             echo "::error::Plain desugar_jdk_libs is configured; NewPipeExtractor needs desugar_jdk_libs_nio for minSdk < 33 (URLDecoder.decode(String, Charset) is API 33+)."
             exit 1
           fi
-          APK=app/build/outputs/apk/release/app-release.apk
+          APK=$(find app/build/outputs/apk -name 'app-universal-release.apk' | head -1)
+          if [ -z "$APK" ]; then APK=$(find app/build/outputs/apk -name '*.apk' | sort | head -1); fi
+          echo "Checking dex desugaring in: $APK"
           rm -rf /tmp/apk-dex && mkdir -p /tmp/apk-dex
           unzip -q -o "$APK" 'classes*.dex' -d /tmp/apk-dex
           ls -l /tmp/apk-dex
@@ -216,6 +226,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: StreamDock-APK
-          path: app/build/outputs/apk/release/app-release.apk
+          path: |
+            app/build/outputs/apk/arm64/release/*.apk
+            app/build/outputs/apk/armv7/release/*.apk
+            app/build/outputs/apk/universal/release/*.apk
           if-no-files-found: error
           retention-days: 30

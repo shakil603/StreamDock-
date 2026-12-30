@@ -6,11 +6,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-/** Colours matched to the reference design (download.png). */
+/** Colours matched to the launcher icon (and the reference design). */
 object SDColors {
+    // Exactly the launcher icon's gradient
+    // (res/drawable/ic_launcher_background.xml):
+    // #F81D0C -> #F63E08 -> #FF7A00 at 135 degrees.
     val BrandRed = Color(0xFFF81D0C)
-    val BrandOrange = Color(0xFFFF6A00)
     val BrandMid = Color(0xFFF63E08)
+    val BrandOrange = Color(0xFFFF7A00)
     val Ink = Color(0xFF111111)
     val GrayText = Color(0xFF5F6368)
     val LightGray = Color(0xFF9AA0A6)
@@ -21,12 +24,16 @@ object SDColors {
     val TikTokPink = Color(0xFFFE2C55)
     val TikTokCyan = Color(0xFF25F4EE)
 
-    /** Left-to-right red -> orange gradient used by the selected chip. */
-    val BrandGradient: Brush = Brush.horizontalGradient(listOf(BrandRed, BrandOrange))
+    /**
+     * The icon's own three-stop diagonal gradient, used for the
+     * selected chip, the big centre download button and logo tiles,
+     * so the whole app carries the launcher icon's colours.
+     */
+    val BrandGradient: Brush =
+        Brush.linearGradient(listOf(BrandRed, BrandMid, BrandOrange))
 
-    /** Diagonal gradient used by the big centre download button. */
-    val BrandGradientDiagonal: Brush =
-        Brush.linearGradient(listOf(BrandRed, BrandOrange))
+    /** Alias kept for call sites that mean the big diagonal button. */
+    val BrandGradientDiagonal: Brush = BrandGradient
 }
 
 @Composable
