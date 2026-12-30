@@ -206,6 +206,9 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var showReportSheet by remember { mutableStateOf(false) }
     // Library item currently playing in the in-app player dialog.
     var playingItem by remember { mutableStateOf<LibraryItem?>(null) }
+    // Video card currently previewed in the in-app WebView player. Tapping
+    // a card opens the player; the download button is a separate action.
+    var playingCard by remember { mutableStateOf<VideoCard?>(null) }
     // Crash captured in a previous session (see CrashReporter). Shown once
     // as a popup so the user can copy/share the report instead of losing
     // it; afterwards it stays available from Me and in future reports.
@@ -514,7 +517,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         },
                         onSeeAll = { tab = Tab.TRENDING },
                         onPasteLink = { showPasteSheet = true },
-                        onCardClick = { resolveResultCard(it) },
+                        onCardClick = { playingCard = it },
                         onCardDownload = { resolveResultCard(it) }
                     )
 
@@ -534,6 +537,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                                 )
                             )
                         },
+                        onPlay = { playingCard = it },
                         onDownload = { resolveResultCard(it) }
                     )
 
@@ -678,6 +682,19 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                 hasSound = true,
                 onOpenExternally = { openLibraryItem(context, item) },
                 onDismiss = { playingItem = null }
+            )
+        }
+
+        // Feed card preview: the WebView loads the original watch page so
+        // the platform's own player runs, exactly as it does on the site.
+        playingCard?.let { card ->
+            VideoPlayerDialog(
+                title = card.title,
+                url = card.url,
+                hasSound = true,
+                sourceUrl = card.url,
+                onOpenExternally = { openStreamExternally(context, card.url) },
+                onDismiss = { playingCard = null }
             )
         }
     }
@@ -1198,6 +1215,7 @@ private fun TrendingScreen(
     errorMessage: String?,
     onRetry: () -> Unit,
     onCopyErrorReport: () -> Unit,
+    onPlay: (VideoCard) -> Unit,
     onDownload: (VideoCard) -> Unit
 ) {
     Column(
@@ -1259,7 +1277,12 @@ private fun TrendingScreen(
                         items = cards,
                         key = { _, card -> "${card.url}|${card.title}" }
                     ) { index, card ->
-                        TrendingRow(rank = index + 1, card = card, onDownload = { onDownload(card) })
+                        TrendingRow(
+                            rank = index + 1,
+                            card = card,
+                            onPlay = { onPlay(card) },
+                            onDownload = { onDownload(card) }
+                        )
                         Spacer(Modifier.height(12.dp))
                     }
                     item { Spacer(Modifier.height(4.dp)) }
@@ -1270,7 +1293,7 @@ private fun TrendingScreen(
 }
 
 @Composable
-private fun TrendingRow(rank: Int, card: VideoCard, onDownload: () -> Unit) {
+private fun TrendingRow(rank: Int, card: VideoCard, onPlay: () -> Unit, onDownload: () -> Unit) {
     val shape = RoundedCornerShape(18.dp)
     Row(
         Modifier
@@ -1278,7 +1301,7 @@ private fun TrendingRow(rank: Int, card: VideoCard, onDownload: () -> Unit) {
             .shadow(2.dp, shape)
             .clip(shape)
             .background(Color.White)
-            .clickable { onDownload() }
+            .clickable { onPlay() }
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
