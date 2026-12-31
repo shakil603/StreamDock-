@@ -103,7 +103,10 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
   গুলোতে keyword search হয় না (link থেকেই download হয়).
 - CI-তে একটা non-blocking **extractor smoke test** আছে
   (`ExtractorSmokeTest`, bug-report-এর ঠিক ওই ভিডিওর ওপর live check);
-  YouTube extractor ভাঙলে Actions log-এ সবার আগে ধরা পড়বে.
+  YouTube extractor ভাঙলে Actions log-এ সবার আগে ধরা পড়বে
+  (warning annotation হিসেবে — APK build কখনো block করে না).
+  GitHub runner-এর datacenter IP YouTube bot-check করলে test-টা
+  `SMOKE_INCONCLUSIVE` হয়ে skip হয়, fail হিসেবে দেখায় না.
 
 ---
 
