@@ -123,6 +123,7 @@ fun StreamDockPlayerScreen(
     var seekProgress by remember(player) { mutableStateOf(0f) }
     var isSeeking by remember(player) { mutableStateOf(false) }
     var screenBrightness by remember(player) { mutableStateOf(0.65f) }
+    val context = LocalContext.current
     val activity = context.activity()
     DisposableEffect(activity) {
         val originalBrightness = activity?.window?.attributes?.screenBrightness
@@ -248,7 +249,7 @@ fun StreamDockPlayerScreen(
                             ) {
                                 IconButton(onClick = {
                                     screenBrightness = when { screenBrightness < 0.5f -> 0.65f; screenBrightness < 0.85f -> 1f; else -> 0.35f }
-                                    contextActivity(context)?.window?.let { window ->
+                                    context.activity()?.window?.let { window ->
                                         val attrs = window.attributes
                                         attrs.screenBrightness = screenBrightness
                                         window.attributes = attrs
