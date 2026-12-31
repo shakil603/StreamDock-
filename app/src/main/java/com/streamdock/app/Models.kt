@@ -61,6 +61,49 @@ data class DownloadOption(
     val audioUrl: String? = null
 )
 
+/**
+ * Chooses the initial in-app playback format and exposes quality helpers.
+ * Playback starts on 360p with both audio and video whenever the source
+ * provides it; any other "…p" or "…k" format stays selectable afterwards.
+ */
+object PlaybackDefaults {
+    private val heightPattern = Regex("""(\d{3,4})\s*p\b""", RegexOption.IGNORE_CASE)
+    const val DEFAULT_HEIGHT = 360
+
+    fun heightOf(option: DownloadOption): Int =
+        heightPattern.find(option.label)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    /** Short chip text for the quality menu, e.g. "360p" or "128k". */
+    fun shortLabel(option: DownloadOption): String {
+        Regex("""\b(\d{2,4})\s*p\b""", RegexOption.IGNORE_CASE)
+            .find(option.label)?.let { return "${it.groupValues[1]}p" }
+        Regex("""\b(\d{2,4})\s*k(?:bps)?\b""", RegexOption.IGNORE_CASE)
+            .find(option.label)?.let { return "${it.groupValues[1]}k" }
+        return option.formatLabel
+    }
+
+    /** True when this option can produce both a picture and sound. */
+    fun hasAudioAndVideo(option: DownloadOption): Boolean = when (option.kind) {
+        OptionKind.PROGRESSIVE -> true
+        OptionKind.MERGED -> !option.audioUrl.isNullOrBlank()
+        OptionKind.DIRECT -> option.mime.startsWith("video/") &&
+            !option.label.contains("no sound", ignoreCase = true)
+        OptionKind.AUDIO -> false
+    }
+
+    /** 360p audio+video first, closest available height otherwise. */
+    fun initialOption(options: List<DownloadOption>): DownloadOption? {
+        if (options.isEmpty()) return null
+        val withSoundAndVideo = options.filter(::hasAudioAndVideo)
+        val candidates = withSoundAndVideo.ifEmpty { options.filter { it.kind != OptionKind.AUDIO } }
+            .ifEmpty { options }
+        candidates.firstOrNull { heightOf(it) == DEFAULT_HEIGHT }?.let { return it }
+        val withHeight = candidates.filter { heightOf(it) > 0 }
+        return withHeight.minByOrNull { kotlin.math.abs(heightOf(it) - DEFAULT_HEIGHT) }
+            ?: candidates.first()
+    }
+}
+
 /** Everything the options (detail) sheet needs after a link was resolved. */
 data class ResolvedMedia(
     val title: String,

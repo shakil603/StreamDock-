@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -120,6 +121,9 @@ private fun failureMessage(throwable: Throwable, fallback: String): String {
 class MainActivity : ComponentActivity() {
 
     private var sharedInput by mutableStateOf<SharedLink?>(null)
+    /** Read by Compose while composing so PiP hides the player chrome cleanly. */
+    var isInPictureInPicture by mutableStateOf(false)
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -143,6 +147,14 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         sharedInput = extractSharedText(intent)
             ?.let { SharedLink(it, System.nanoTime()) }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPictureInPicture = isInPictureInPictureMode
     }
 
     private fun extractSharedText(intent: Intent?): String? {

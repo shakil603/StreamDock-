@@ -110,6 +110,8 @@ fun StreamDockPlayerScreen(
     var durationMs by remember(player) { mutableStateOf(0L) }
     var isLocked by remember(player) { mutableStateOf(false) }
     var isExpanded by remember(player) { mutableStateOf(false) }
+    var controlsVisible by remember(player) { mutableStateOf(true) }
+    var interactionCount by remember(player) { mutableStateOf(0) }
     var selectedSpeed by remember(player) { mutableStateOf(player.playbackParameters.speed) }
     var selectedVolume by remember(player) { mutableStateOf(player.volume) }
     var isLoopOn by remember(player) { mutableStateOf(player.repeatMode == Player.REPEAT_MODE_ONE) }
@@ -125,6 +127,13 @@ fun StreamDockPlayerScreen(
     var screenBrightness by remember(player) { mutableStateOf(0.65f) }
     val context = LocalContext.current
     val activity = context.activity()
+    val isInPip = context.isInPictureInPicture()
+    // Any tap or control interaction brings the overlays back and restarts
+    // the idle timer; they fade away on their own while playing.
+    val pokeControls: () -> Unit = {
+        interactionCount++
+        controlsVisible = true
+    }
     DisposableEffect(activity) {
         val originalBrightness = activity?.window?.attributes?.screenBrightness
         onDispose {
@@ -134,6 +143,7 @@ fun StreamDockPlayerScreen(
         }
     }
 
+    val activeQuality = qualityOptions.firstOrNull { it.id == selectedQualityId } ?: qualityOptions.firstOrNull()
     val hasVideoTrack = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
     val audioTrackLabel = player.currentTracks.groups
         .filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -172,8 +182,20 @@ fun StreamDockPlayerScreen(
         player.pause()
         sleepMinutes = null
     }
+    LaunchedEffect(interactionCount, isPlaying, isLocked, isInPip) {
+        if (isInPip || (!isPlaying && !isLocked)) return@LaunchedEffect
+        delay(if (isLocked) 2_000L else 3_000L)
+        controlsVisible = false
+    }
 
-    Surface(Modifier.fillMaxSize(), color = StreamDockBgWhite) {
+    if (isInPip) {
+        // Android PiP captures the entire activity window. Show only the
+        // video surface edge to edge so the header, timeline and overlay
+        // buttons never end up inside (or outside) the floating PiP card.
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            PlayerVideoView(player, Modifier.fillMaxSize())
+        }
+    } else Surface(Modifier.fillMaxSize(), color = StreamDockBgWhite) {
         if (!isAudioMode) {
             Column(Modifier.fillMaxSize().background(StreamDockBgWhite)) {
                 Column(
@@ -192,7 +214,7 @@ fun StreamDockPlayerScreen(
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(3.dp))
                             Row {
-                                BadgeTag(if (qualityOptions.isNotEmpty()) "${qualityOptions.first().formatLabel}" else "MEDIA3")
+                                BadgeTag(activeQuality?.formatLabel ?: "MEDIA3")
                                 Spacer(Modifier.width(6.dp))
                                 BadgeTag(artistName.ifBlank { "StreamDock" })
                             }
@@ -204,76 +226,80 @@ fun StreamDockPlayerScreen(
                     Box(
                         Modifier.fillMaxWidth()
                             .then(if (isExpanded) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))
-                            .background(Brush.verticalGradient(listOf(Color(0xFF2C3E50), Color(0xFF171717)))),
+                            .then(
+                                if (isExpanded) Modifier.background(Color.Black)
+                                else Modifier.background(Brush.verticalGradient(listOf(Color(0xFF2C3E50), Color(0xFF171717))))
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    this.player = player
-                                    useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    keepScreenOn = true
-                                }
-                            },
-                            update = { it.player = player },
-                            modifier = Modifier.fillMaxSize(),
-                            onRelease = { it.player = null }
-                        )
-                        if (playerError != null) {
+                        PlayerVideoView(player, Modifier.fillMaxSize())
+                        // Tap anywhere on the video to bring the overlays back.
+                        Box(Modifier.fillMaxSize().clickable { pokeControls() })
+                        if (playerError != null && controlsVisible) {
                             Column(Modifier.align(Alignment.BottomCenter).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(playerError.orEmpty(), color = Color.White, fontSize = 11.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                TextButton(onClick = { playerError = null; player.prepare(); player.play() }) { Text("Retry", color = Color.White) }
+                                TextButton(onClick = { playerError = null; player.prepare(); player.play(); pokeControls() }) { Text("Retry", color = Color.White) }
                             }
                         }
-                        if (!isLocked) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OverlayCircleButton(Icons.Default.Replay10, 42.dp) { player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0L)) }
-                                Box(Modifier.size(58.dp).clip(CircleShape).background(StreamDockRed).clickable {
-                                    if (player.isPlaying) player.pause() else player.play()
-                                }, contentAlignment = Alignment.Center) {
-                                    Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(31.dp))
-                                }
-                                OverlayCircleButton(Icons.Default.Forward10, 42.dp) {
-                                    val end = if (durationMs > 0L) durationMs else Long.MAX_VALUE
-                                    player.seekTo((player.currentPosition + 10_000L).coerceAtMost(end))
-                                }
-                            }
-                            OverlayCircleButton(Icons.Default.LockOpen, 34.dp, Modifier.align(Alignment.CenterStart).padding(start = 10.dp)) { isLocked = true }
-                            Column(
-                                Modifier.align(Alignment.CenterEnd).padding(end = 10.dp)
-                                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.5f))
-                                    .padding(vertical = 7.dp, horizontal = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                IconButton(onClick = {
-                                    screenBrightness = when { screenBrightness < 0.5f -> 0.65f; screenBrightness < 0.85f -> 1f; else -> 0.35f }
-                                    context.activity()?.window?.let { window ->
-                                        val attrs = window.attributes
-                                        attrs.screenBrightness = screenBrightness
-                                        window.attributes = attrs
+                        if (controlsVisible) {
+                            if (!isLocked) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OverlayCircleButton(Icons.Default.Replay10, 42.dp) {
+                                        player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0L)); pokeControls()
                                     }
-                                }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.LightMode, "Screen brightness", tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Box(Modifier.size(58.dp).clip(CircleShape).background(StreamDockRed).clickable {
+                                        if (player.isPlaying) player.pause() else player.play()
+                                        pokeControls()
+                                    }, contentAlignment = Alignment.Center) {
+                                        Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(31.dp))
+                                    }
+                                    OverlayCircleButton(Icons.Default.Forward10, 42.dp) {
+                                        val end = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                                        player.seekTo((player.currentPosition + 10_000L).coerceAtMost(end)); pokeControls()
+                                    }
                                 }
-                                LevelPips(screenBrightness)
-                                IconButton(onClick = {
-                                    val next = when { selectedVolume < 0.1f -> 0.5f; selectedVolume < 0.7f -> 1f; selectedVolume < 0.99f -> 0f; else -> 0.25f }
-                                    player.volume = next
-                                    selectedVolume = next
-                                }, modifier = Modifier.size(24.dp)) {
-                                    Icon(if (selectedVolume == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp, "Volume", tint = Color.White, modifier = Modifier.size(15.dp))
+                                OverlayCircleButton(Icons.Default.LockOpen, 34.dp, Modifier.align(Alignment.CenterStart).padding(start = 10.dp)) {
+                                    isLocked = true; pokeControls()
                                 }
-                                LevelPips(selectedVolume)
+                                Column(
+                                    Modifier.align(Alignment.CenterEnd).padding(end = 10.dp)
+                                        .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.5f))
+                                        .padding(vertical = 7.dp, horizontal = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    IconButton(onClick = {
+                                        screenBrightness = when { screenBrightness < 0.5f -> 0.65f; screenBrightness < 0.85f -> 1f; else -> 0.35f }
+                                        context.activity()?.window?.let { window ->
+                                            val attrs = window.attributes
+                                            attrs.screenBrightness = screenBrightness
+                                            window.attributes = attrs
+                                        }
+                                        pokeControls()
+                                    }, modifier = Modifier.size(24.dp)) {
+                                        Icon(Icons.Default.LightMode, "Screen brightness", tint = Color.White, modifier = Modifier.size(15.dp))
+                                    }
+                                    LevelPips(screenBrightness)
+                                    IconButton(onClick = {
+                                        val next = when { selectedVolume < 0.1f -> 0.5f; selectedVolume < 0.7f -> 1f; selectedVolume < 0.99f -> 0f; else -> 0.25f }
+                                        player.volume = next
+                                        selectedVolume = next
+                                        pokeControls()
+                                    }, modifier = Modifier.size(24.dp)) {
+                                        Icon(if (selectedVolume == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp, "Volume", tint = Color.White, modifier = Modifier.size(15.dp))
+                                    }
+                                    LevelPips(selectedVolume)
+                                }
+                                OverlayCircleButton(
+                                    if (isExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                    34.dp,
+                                    Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                                ) { isExpanded = !isExpanded; pokeControls() }
+                            } else {
+                                OverlayCircleButton(Icons.Default.Lock, 40.dp, Modifier.align(Alignment.CenterStart).padding(start = 10.dp)) {
+                                    isLocked = false; pokeControls()
+                                }
                             }
-                            OverlayCircleButton(
-                                if (isExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                34.dp,
-                                Modifier.align(Alignment.BottomEnd).padding(8.dp)
-                            ) { isExpanded = !isExpanded }
-                        } else {
-                            OverlayCircleButton(Icons.Default.Lock, 40.dp, Modifier.align(Alignment.CenterStart).padding(start = 10.dp)) { isLocked = false }
                         }
                     }
                     TimelineControls(
@@ -282,8 +308,8 @@ fun StreamDockPlayerScreen(
                         positionMs = if (isSeeking) (seekProgress * durationMs).toLong() else positionMs,
                         durationMs = durationMs,
                         dark = true,
-                        onScrub = { seekProgress = it; isSeeking = true },
-                        onScrubFinished = { if (durationMs > 0L) player.seekTo((seekProgress * durationMs).toLong()); isSeeking = false }
+                        onScrub = { seekProgress = it; isSeeking = true; pokeControls() },
+                        onScrubFinished = { if (durationMs > 0L) player.seekTo((seekProgress * durationMs).toLong()); isSeeking = false; pokeControls() }
                     )
                 }
                 if (!isExpanded) {
@@ -298,11 +324,10 @@ fun StreamDockPlayerScreen(
                         }
                         if (qualityOptions.isNotEmpty()) {
                             Box {
-                                val quality = qualityOptions.firstOrNull { it.id == selectedQualityId } ?: qualityOptions.first()
-                                ActionChipPill(Icons.Outlined.HighQuality, quality.label) { showQualityMenu = true }
+                                ActionChipPill(Icons.Outlined.HighQuality, activeQuality?.label ?: "Quality") { showQualityMenu = true }
                                 DropdownMenu(showQualityMenu, { showQualityMenu = false }) {
                                     qualityOptions.forEach { option -> DropdownMenuItem(
-                                        text = { Text(option.label) },
+                                        text = { Text("${if (option.id == activeQuality?.id) "✓ " else ""}${option.label}") },
                                         onClick = { onQualitySelected(option, player.currentPosition); showQualityMenu = false }
                                     ) }
                                 }
@@ -319,7 +344,7 @@ fun StreamDockPlayerScreen(
                         ActionChipPill(Icons.Default.Repeat, "Loop", isLoopOn) {
                             player.repeatMode = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
                         }
-                        ActionChipPill(Icons.Outlined.PictureInPictureAlt, "PIP") { enterPlayerPip(context) }
+                        ActionChipPill(Icons.Outlined.PictureInPictureAlt, "PIP") { enterPlayerPip(context, player) }
                         Spacer(Modifier.weight(1f))
                         if (qualityOptions.isNotEmpty()) {
                             Button(onClick = onDownloadClick, colors = ButtonDefaults.buttonColors(containerColor = StreamDockRed),
@@ -382,6 +407,8 @@ fun StreamDockPlayerScreen(
                 onOpenOriginal = onOpenOriginalUrl,
                 onSpeed = { showSpeedMenu = true },
                 speedText = "${selectedSpeed}x",
+                qualityLabel = activeQuality?.let(PlaybackDefaults::shortLabel) ?: "Quality",
+                onQuality = { showQualityMenu = true },
                 onPlayPause = { if (player.isPlaying) player.pause() else player.play() }
             )
         }
@@ -390,6 +417,12 @@ fun StreamDockPlayerScreen(
     if (showTrackDialog) PlayerTrackDialog(player) { showTrackDialog = false }
     if (showSpeedMenu && isAudioMode) {
         SpeedSelectionDialog(selectedSpeed) { rate -> player.setPlaybackSpeed(rate); showSpeedMenu = false }
+    }
+    if (showQualityMenu && isAudioMode && qualityOptions.isNotEmpty()) {
+        QualitySelectionDialog(qualityOptions, activeQuality?.id) { option ->
+            onQualitySelected(option, player.currentPosition)
+            showQualityMenu = false
+        }
     }
     if (showSleepDialog) {
         AlertDialog(
@@ -485,6 +518,8 @@ private fun AudioPlayerLayout(
     onOpenOriginal: () -> Unit,
     onSpeed: () -> Unit,
     speedText: String,
+    qualityLabel: String,
+    onQuality: () -> Unit,
     onPlayPause: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().background(StreamDockBgWhite).padding(horizontal = 20.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -541,7 +576,12 @@ private fun AudioPlayerLayout(
             }
         }
         Spacer(Modifier.weight(1f))
-        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SmallUtilityBox(qualityLabel, onQuality)
             SmallUtilityBox(speedText, onSpeed)
             SmallUtilityIconBox(Icons.Default.Tune, onTracks)
             SmallUtilityIconBox(Icons.Outlined.Timer, onSleepTimer)
@@ -672,6 +712,51 @@ private fun SpeedSelectionDialog(speed: Float, onSelect: (Float) -> Unit) {
 }
 
 @Composable
+private fun QualitySelectionDialog(
+    options: List<DownloadOption>,
+    selectedId: String?,
+    onSelect: (DownloadOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Video & audio quality") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                options.forEach { option ->
+                    val selected = option.id == selectedId
+                    TextButton(onClick = { onSelect(option) }) {
+                        Text(
+                            "${if (selected) "✓ " else ""}${option.label}",
+                            color = if (selected) StreamDockRed else StreamDockTextDark
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+/** Single Media3 surface shared by the normal player, expanded view and PiP. */
+@Composable
+private fun PlayerVideoView(player: Player, modifier: Modifier = Modifier) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                keepScreenOn = true
+            }
+        },
+        update = { it.player = player },
+        modifier = modifier,
+        onRelease = { it.player = null }
+    )
+}
+
+@Composable
 private fun PlayerTrackDialog(player: Player, onDismiss: () -> Unit) {
     val audioGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
     val textGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
@@ -741,7 +826,7 @@ private fun AudioWaveform(playing: Boolean, tick: Long, progress: Float) {
     }
 }
 
-private fun Context.activity(): Activity? {
+internal fun Context.activity(): Activity? {
     var current = this
     while (current is ContextWrapper) {
         if (current is Activity) return current
@@ -750,10 +835,23 @@ private fun Context.activity(): Activity? {
     return current as? Activity
 }
 
-private fun enterPlayerPip(context: Context) {
+/** True while this activity is displayed in the system PiP window. */
+internal fun Context.isInPictureInPicture(): Boolean =
+    (activity() as? MainActivity)?.isInPictureInPicture == true
+
+private fun enterPlayerPip(context: Context, player: Player) {
     val activity = context.activity() ?: return
+    // Match the PiP card to the actual video aspect ratio so nothing is
+    // squeezed or clipped; 16:9 is used before the first video frame arrives.
+    val size = player.videoSize
+    val aspectRatio = if (size.width > 0 && size.height > 0) {
+        val ratio = size.width.toFloat() / size.height
+        if (ratio in 0.5f..2.5f) Rational(size.width, size.height) else Rational(16, 9)
+    } else Rational(16, 9)
     runCatching {
-        activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+        activity.enterPictureInPictureMode(
+            PictureInPictureParams.Builder().setAspectRatio(aspectRatio).build()
+        )
     }
 }
 

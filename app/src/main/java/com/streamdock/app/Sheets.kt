@@ -382,18 +382,17 @@ fun VideoPlayerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val isInPip = context.isInPictureInPicture()
     var resolvedUri by remember(url, sourceUrl) { mutableStateOf<String?>(null) }
     var resolvedAudioUri by remember(url, sourceUrl, audioUrl) { mutableStateOf(audioUrl) }
     var startPositionMs by remember(url, sourceUrl) { mutableStateOf(0L) }
-    var availableOptions by remember(url, sourceUrl, audioOnly, qualityOptions) {
-        mutableStateOf(qualityOptions.filter { audioOnly || it.kind != OptionKind.AUDIO })
+    var currentAudioOnly by remember(url, sourceUrl, audioOnly) { mutableStateOf(audioOnly) }
+    // Every quality (both "…p" video and "…k" audio) stays selectable.
+    var availableOptions by remember(url, sourceUrl, qualityOptions) {
+        mutableStateOf(qualityOptions)
     }
     var activeOption by remember(url, sourceUrl, audioOnly, qualityOptions) {
-        mutableStateOf(
-            qualityOptions.firstOrNull { it.videoUrl == url }
-                ?: qualityOptions.firstOrNull { audioOnly && it.kind == OptionKind.AUDIO }
-                ?: qualityOptions.firstOrNull { it.kind != OptionKind.AUDIO }
-        )
+        mutableStateOf(PlaybackDefaults.initialOption(qualityOptions))
     }
     var failure by remember(url, sourceUrl) { mutableStateOf<String?>(null) }
     var resolving by remember(url, sourceUrl) { mutableStateOf(false) }
@@ -401,22 +400,35 @@ fun VideoPlayerDialog(
     LaunchedEffect(url, sourceUrl, audioUrl, qualityOptions) {
         resolvedUri = null
         resolvedAudioUri = audioUrl
-        availableOptions = qualityOptions.filter { audioOnly || it.kind != OptionKind.AUDIO }
-        activeOption = qualityOptions.firstOrNull { it.videoUrl == url }
-            ?: qualityOptions.firstOrNull { audioOnly && it.kind == OptionKind.AUDIO }
-            ?: qualityOptions.firstOrNull { it.kind != OptionKind.AUDIO }
+        startPositionMs = 0L
+        currentAudioOnly = audioOnly
+        availableOptions = qualityOptions
+        activeOption = PlaybackDefaults.initialOption(qualityOptions)
         failure = null
         val scheme = Uri.parse(url).scheme?.lowercase()
         val localOrDirect = scheme == "content" || scheme == "file" ||
             (sourceUrl != null && sourceUrl != url) || UrlUtils.looksLikeMediaUrl(url)
         if (localOrDirect) {
-            resolvedUri = url
+            // Playback starts at 360p with sound whenever the formats allow it.
+            val default = if (url.startsWith("http", ignoreCase = true) && !audioOnly) {
+                PlaybackDefaults.initialOption(qualityOptions)
+            } else null
+            if (default != null) {
+                activeOption = default
+                resolvedUri = default.videoUrl
+                resolvedAudioUri = default.audioUrl
+                currentAudioOnly = default.kind == OptionKind.AUDIO
+            } else {
+                activeOption = qualityOptions.firstOrNull { it.videoUrl == url }
+                resolvedUri = url
+            }
             return@LaunchedEffect
         }
         resolving = true
         try {
             val media = EngineResolver.resolveLink(context, sourceUrl ?: url)
             val option = (if (audioOnly) media.options.firstOrNull { it.kind == OptionKind.AUDIO } else null)
+                ?: PlaybackDefaults.initialOption(media.options)
                 ?: media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
                 ?: media.options.firstOrNull { it.kind == OptionKind.DIRECT }
                 ?: media.options.firstOrNull { it.kind == OptionKind.MERGED }
@@ -425,7 +437,8 @@ fun VideoPlayerDialog(
             resolvedUri = option.videoUrl
             resolvedAudioUri = option.audioUrl
             activeOption = option
-            availableOptions = media.options.filter { audioOnly || it.kind != OptionKind.AUDIO }
+            availableOptions = media.options
+            currentAudioOnly = audioOnly || option.kind == OptionKind.AUDIO
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             DiagnosticLog.error("player resolve", t)
@@ -436,7 +449,11 @@ fun VideoPlayerDialog(
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(StreamDockBgWhite).padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(
+            Modifier.fillMaxSize()
+                .then(if (isInPip) Modifier else Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
+                .background(if (isInPip) Color.Black else StreamDockBgWhite)
+        ) {
             when {
                 resolvedUri != null -> NativeMediaSurface(
                     uri = resolvedUri!!,
@@ -445,7 +462,7 @@ fun VideoPlayerDialog(
                     title = title,
                     artistName = artistName?.takeIf { it.isNotBlank() }
                         ?: UrlUtils.platformLabelFor(sourceUrl ?: url),
-                    audioOnly = audioOnly,
+                    audioOnly = currentAudioOnly,
                     artworkUrl = artworkUrl,
                     qualityOptions = availableOptions,
                     selectedQualityId = activeOption?.id,
@@ -455,6 +472,7 @@ fun VideoPlayerDialog(
                         startPositionMs = position
                         resolvedUri = option.videoUrl
                         resolvedAudioUri = option.audioUrl
+                        currentAudioOnly = option.kind == OptionKind.AUDIO
                     },
                     onDownloadClick = { activeOption?.let { onDownloadOption?.invoke(it) } },
                     onOpenOriginalUrl = { onOpenExternally?.invoke() ?: openUrl(context, sourceUrl ?: url) },
