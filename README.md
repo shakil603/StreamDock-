@@ -58,11 +58,12 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 - **একটি native audio/video player** — পুরনো embedded WebView player সরিয়ে
   AndroidX Media3 playback engine-এর ওপর StreamDock-এর নিজস্ব Compose controls
   (stock platform controller নয়): ভিডিও surface, আলাদা artwork/waveform-সহ
-  audio screen, seek, play/pause, ±10 সেকেন্ড, repeat, volume, speed, audio
-  track ও subtitle নির্বাচন এবং retry. YouTube/Bilibili-সহ supported URL ও
-  downloaded local audio/video একই player-এ চলে. Original URL আলাদা করে open
-  করা যায়; playback extraction availability এবং DRM/login restrictions-এর
-  ওপর নির্ভরশীল.
+  audio screen, actual queue, seek, play/pause, ±10 সেকেন্ড, loop/shuffle,
+  quality নির্বাচন, volume/brightness, speed, audio track/subtitle, sleep timer
+  ও Picture-in-Picture controls. একই ExoPlayer instance-এ video/audio mode বদলায়.
+  YouTube/Bilibili-সহ supported URL ও downloaded local audio/video চলে.
+  Original URL আলাদা করে open করা যায়; extraction availability এবং
+  DRM/login restrictions-এর ওপর playback নির্ভরশীল.
 - **কোয়ালিটি অপশন** — With sound (progressive), Video + Audio merge
   (MP4/M4A), এবং Audio only। Merge ফোনেই হয় (MediaMuxer); unsupported
   merge হলে video-only ফাইল silently save করা হয় না, clear error দেখায়.
@@ -138,6 +139,7 @@ keyPassword=your-key-password
 ```text
 app/src/main/java/com/streamdock/app/
 ├── MainActivity.kt      # Home / Trending / BottomBar + resolve/search flow
+├── PlayerScreen.kt      # Custom audio/video UI, queue, track controls, PiP
 ├── Sheets.kt            # Quality options, paste-link, errors & copyable reports
 ├── Thumbs.kt            # Lightweight thumbnail loader (downsample + LruCache)
 ├── ReportProblemSheet.kt # Manual problem report + clipboard copy
