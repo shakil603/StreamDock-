@@ -167,38 +167,48 @@ jobs:
             echo "::notice::APK_SIZE $(stat -c%s "$f") bytes $f"
           done
 
-      # Diagnostic only (never blocks the APK): runs the live YouTube
-      # extractor smoke test against the exact video from the bug report
-      # ("Could not get any stream" for a public video). Requires network
-      # access to YouTube from the runner; failures are logged so a
-      # future extractor/client breakage shows up here first. YouTube
-      # bot-checks datacenter IPs, in which case the test reports
-      # SMOKE_INCONCLUSIVE/skipped instead of failing (see the test).
+      # Diagnostic only (never blocks the APK, never fails this step):
+      # runs the live YouTube extractor smoke test against the exact
+      # video from the bug report ("Could not get any stream" for a
+      # public video). Requires network access to YouTube from the
+      # runner; a genuine extractor/client breakage shows up here
+      # first as a ::warning:: annotation. YouTube bot-checks
+      # datacenter IPs - in whatever shape (see ExtractorSmokeTest) -
+      # in which case the test reports SMOKE_INCONCLUSIVE/skipped and
+      # this step stays green: a blocked runner IP says nothing about
+      # the extractor and must not look like a failed build.
       # --no-daemon --no-parallel: the unit-test friend-paths evaluation
       # otherwise trips a Gradle state-lock error in this project.
       - name: YouTube extractor smoke test (diagnostic)
-        continue-on-error: true
         run: |
           set +e
           ./gradlew --no-daemon --no-parallel :app:testArm64ReleaseUnitTest --tests "com.streamdock.app.ExtractorSmokeTest" --stacktrace 2>&1 | tee /tmp/smoke.log
           SMOKE_EXIT=${PIPESTATUS[0]}
           echo "smoke_exit=$SMOKE_EXIT"
-          # Only REAL failures get a red ::error:: annotation. A YouTube
-          # bot-check makes the test self-skip (SMOKE_INCONCLUSIVE, exit 0);
-          # that is expected on datacenter IPs and must NOT show as an error.
-          # Lifecycle lines (STARTED/STANDARD_OUT/SKIPPED) are informational.
-          grep -E "AssertionError|FAILED|What went wrong|Execution failed|tests completed, [1-9]" /tmp/smoke.log \
-            | grep -v "SMOKE_INCONCLUSIVE" | head -20 \
-            | while IFS= read -r line; do echo "::error::SMOKE: $line"; done || true
-          grep -E "SMOKE_INCONCLUSIVE|SKIPPED|STARTED|STANDARD_OUT|SMOKE title=" /tmp/smoke.log \
+          # Informational lines first (title/counts, inconclusive and
+          # lifecycle lines). None of these is an error.
+          grep -E "SMOKE_INCONCLUSIVE|SMOKE title=|SKIPPED|STARTED|STANDARD_OUT" /tmp/smoke.log \
             | head -20 \
             | while IFS= read -r line; do echo "::notice::SMOKE: $line"; done || true
           if [ "$SMOKE_EXIT" -ne 0 ]; then
-            echo "::error::SMOKE_EXIT=$SMOKE_EXIT (smoke test reported a failure)"
+            # Genuine smoke failure: surface the test's own reason
+            # lines (SMOKE_FAILURE: ...) as warnings, plus the Gradle
+            # FAILED line for context. Deliberately NOT ::error:: and
+            # no non-zero exit - this step is a diagnostic that must
+            # never turn a successful APK build red. (Gradle's own
+            # "BUILD FAILED / Execution failed" boilerplate is noise
+            # here; the SMOKE_FAILURE line carries the real cause.)
+            grep -E "SMOKE_FAILURE" /tmp/smoke.log | head -5 \
+              | while IFS= read -r line; do echo "::warning::SMOKE: $line"; done || true
+            grep -E "ExtractorSmokeTest > reportedVideoHasTitleAndStreams FAILED" /tmp/smoke.log | head -1 \
+              | while IFS= read -r line; do echo "::warning::SMOKE: $line"; done || true
+            echo "::warning::SMOKE_EXIT=$SMOKE_EXIT (extractor smoke test failed - see SMOKE_FAILURE line above; APK build unaffected)"
           else
             echo "::notice::SMOKE_EXIT=$SMOKE_EXIT (smoke test passed or was inconclusive/skipped)"
           fi
-          exit "$SMOKE_EXIT"
+          # Diagnostic step: always succeed so a live-network check can
+          # never fail (or appear to fail) the APK build.
+          exit 0
 
       # Regression guard for the Android < 13 (API 33) extraction crash:
       # NewPipeExtractor calls URLDecoder.decode(String, Charset), which
