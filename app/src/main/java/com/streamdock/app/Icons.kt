@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,9 +22,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /*
  * UI icons are hand-drawn with Compose Canvas so the app needs no icon
@@ -343,6 +340,16 @@ fun TwitterMark(modifier: Modifier = Modifier, tint: Color = Color.Black) {
 }
 
 @Composable
+fun BilibiliMark(modifier: Modifier = Modifier, tint: Color = SDColors.BilibiliPink) {
+    Image(
+        painter = painterResource(R.drawable.logo_bilibili),
+        contentDescription = "Bilibili",
+        colorFilter = ColorFilter.tint(tint),
+        modifier = modifier
+    )
+}
+
+@Composable
 fun PlatformMark(platform: Platform, selected: Boolean, modifier: Modifier = Modifier) {
     Box(modifier) {
         when (platform) {
@@ -359,19 +366,10 @@ fun PlatformMark(platform: Platform, selected: Boolean, modifier: Modifier = Mod
                 modifier = Modifier.fillMaxSize(),
                 tint = if (selected) Color.White else Color.Black
             )
-            Platform.BILIBILI -> Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(if (selected) Color.White else Color(0xFF00A1D6), RoundedCornerShape(6.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "bi",
-                    color = if (selected) Color(0xFF00A1D6) else Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Black
-                )
-            }
+            Platform.BILIBILI -> BilibiliMark(
+                modifier = Modifier.fillMaxSize(),
+                tint = if (selected) Color.White else SDColors.BilibiliPink
+            )
         }
     }
 }

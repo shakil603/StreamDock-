@@ -32,6 +32,8 @@ object SDColors {
     val TwitterBlue = Color(0xFF1D9BF0)
     val TikTokPink = Color(0xFFFE2C55)
     val TikTokCyan = Color(0xFF25F4EE)
+    // Official bilibili brand pink - the colour of the "little TV" mark.
+    val BilibiliPink = Color(0xFFFB7299)
 
     /**
      * The icon's own three-stop diagonal gradient, used for the
