@@ -6,6 +6,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
+// Player palette from the approved StreamDock light theme.
+val StreamDockRed = Color(0xFFE53935)
+val StreamDockLightRed = Color(0xFFFFEBEE)
+val StreamDockBgWhite = Color(0xFFFFFFFF)
+val StreamDockSurfaceGray = Color(0xFFF5F6F8)
+val StreamDockBorderGray = Color(0xFFE0E0E0)
+val StreamDockTextDark = Color(0xFF1A1A1A)
+val StreamDockTextMuted = Color(0xFF757575)
+
 /** Colours matched to the launcher icon (and the reference design). */
 object SDColors {
     // Exactly the launcher icon's gradient

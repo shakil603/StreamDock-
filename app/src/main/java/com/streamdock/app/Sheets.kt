@@ -1,5 +1,12 @@
 package com.streamdock.app
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.shadow
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,15 +39,10 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -53,7 +54,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
@@ -96,8 +96,9 @@ fun OptionsSheet(
     // sound; a video-only stream can still be previewed (muted).
     val playable = media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
         ?: media.options.firstOrNull { it.kind != OptionKind.AUDIO }
+        ?: media.options.firstOrNull { it.kind == OptionKind.AUDIO }
     val playableHasSound = playable?.kind == OptionKind.PROGRESSIVE ||
-        playable?.kind == OptionKind.DIRECT
+        playable?.kind == OptionKind.DIRECT || playable?.kind == OptionKind.AUDIO
     var showPlayer by remember(media.sourceUrl) { mutableStateOf(false) }
     var descriptionExpanded by remember(media.sourceUrl) { mutableStateOf(false) }
 
@@ -353,17 +354,18 @@ fun OptionsSheet(
                 hasSound = playableHasSound || !option.audioUrl.isNullOrBlank(),
                 sourceUrl = media.sourceUrl,
                 audioUrl = option.audioUrl,
+                audioOnly = option.kind == OptionKind.AUDIO,
+                artworkUrl = media.thumbUrl,
+                artistName = media.uploader,
+                qualityOptions = media.options,
+                onDownloadOption = onDownload,
                 onDismiss = { showPlayer = false }
             )
         }
     }
 }
 
-/**
- * One native Media3 player surface for video, audio, HLS streams and local
- * Library files. Watch-page URLs are resolved with the same platform router
- * as downloads (NewPipe for YouTube, yt-dlp for other supported sites).
- */
+/** StreamDock-owned player shell; the media backend is handed to PlayerScreen.kt. */
 @Composable
 fun VideoPlayerDialog(
     title: String,
@@ -371,18 +373,38 @@ fun VideoPlayerDialog(
     hasSound: Boolean = true,
     sourceUrl: String? = null,
     audioUrl: String? = null,
+    audioOnly: Boolean = false,
+    artworkUrl: String? = null,
+    artistName: String? = null,
+    qualityOptions: List<DownloadOption> = emptyList(),
+    onDownloadOption: ((DownloadOption) -> Unit)? = null,
     onOpenExternally: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var resolvedUri by remember(url, sourceUrl) { mutableStateOf<String?>(null) }
     var resolvedAudioUri by remember(url, sourceUrl, audioUrl) { mutableStateOf(audioUrl) }
+    var startPositionMs by remember(url, sourceUrl) { mutableStateOf(0L) }
+    var availableOptions by remember(url, sourceUrl, audioOnly, qualityOptions) {
+        mutableStateOf(qualityOptions.filter { audioOnly || it.kind != OptionKind.AUDIO })
+    }
+    var activeOption by remember(url, sourceUrl, audioOnly, qualityOptions) {
+        mutableStateOf(
+            qualityOptions.firstOrNull { it.videoUrl == url }
+                ?: qualityOptions.firstOrNull { audioOnly && it.kind == OptionKind.AUDIO }
+                ?: qualityOptions.firstOrNull { it.kind != OptionKind.AUDIO }
+        )
+    }
     var failure by remember(url, sourceUrl) { mutableStateOf<String?>(null) }
     var resolving by remember(url, sourceUrl) { mutableStateOf(false) }
 
-    LaunchedEffect(url, sourceUrl, audioUrl) {
+    LaunchedEffect(url, sourceUrl, audioUrl, qualityOptions) {
         resolvedUri = null
         resolvedAudioUri = audioUrl
+        availableOptions = qualityOptions.filter { audioOnly || it.kind != OptionKind.AUDIO }
+        activeOption = qualityOptions.firstOrNull { it.videoUrl == url }
+            ?: qualityOptions.firstOrNull { audioOnly && it.kind == OptionKind.AUDIO }
+            ?: qualityOptions.firstOrNull { it.kind != OptionKind.AUDIO }
         failure = null
         val scheme = Uri.parse(url).scheme?.lowercase()
         val localOrDirect = scheme == "content" || scheme == "file" ||
@@ -391,194 +413,119 @@ fun VideoPlayerDialog(
             resolvedUri = url
             return@LaunchedEffect
         }
-
         resolving = true
         try {
             val media = EngineResolver.resolveLink(context, sourceUrl ?: url)
-            val option = media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
+            val option = (if (audioOnly) media.options.firstOrNull { it.kind == OptionKind.AUDIO } else null)
+                ?: media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
                 ?: media.options.firstOrNull { it.kind == OptionKind.DIRECT }
                 ?: media.options.firstOrNull { it.kind == OptionKind.MERGED }
                 ?: media.options.firstOrNull()
                 ?: throw IllegalStateException("No playable audio or video stream was found.")
             resolvedUri = option.videoUrl
             resolvedAudioUri = option.audioUrl
+            activeOption = option
+            availableOptions = media.options.filter { audioOnly || it.kind != OptionKind.AUDIO }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             DiagnosticLog.error("player resolve", t)
-            failure = t.message?.takeIf { it.isNotBlank() }
-                ?: "This platform did not provide a playable stream."
+            failure = t.message?.takeIf { it.isNotBlank() } ?: "This platform did not provide a playable stream."
         } finally {
             resolving = false
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(Color(0xFF090B10))
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        title.ifBlank { "StreamDock Player" },
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "StreamDock • ${if (url.startsWith("content:") || url.startsWith("file:")) "Library" else UrlUtils.platformLabelFor(sourceUrl ?: url)}",
-                        color = Color.White.copy(alpha = 0.64f),
-                        fontSize = 11.sp
-                    )
-                }
-                Text(
-                    "Close",
-                    color = Color.White,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onDismiss() }
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(StreamDockBgWhite).padding(horizontal = 10.dp, vertical = 8.dp)) {
+            when {
+                resolvedUri != null -> NativeMediaSurface(
+                    uri = resolvedUri!!,
+                    audioUri = resolvedAudioUri,
+                    referer = sourceUrl,
+                    title = title,
+                    artistName = artistName?.takeIf { it.isNotBlank() }
+                        ?: UrlUtils.platformLabelFor(sourceUrl ?: url),
+                    audioOnly = audioOnly,
+                    artworkUrl = artworkUrl,
+                    qualityOptions = availableOptions,
+                    selectedQualityId = activeOption?.id,
+                    startPositionMs = startPositionMs,
+                    onQualitySelected = { option, position ->
+                        activeOption = option
+                        startPositionMs = position
+                        resolvedUri = option.videoUrl
+                        resolvedAudioUri = option.audioUrl
+                    },
+                    onDownloadClick = { activeOption?.let { onDownloadOption?.invoke(it) } },
+                    onOpenOriginalUrl = { onOpenExternally?.invoke() ?: openUrl(context, sourceUrl ?: url) },
+                    onBack = onDismiss,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
                 )
-            }
-            Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                val playableUri = resolvedUri
-                when {
-                    playableUri != null -> NativeMediaSurface(
-                        uri = playableUri,
-                        audioUri = resolvedAudioUri,
-                        referer = sourceUrl
-                    )
-                    resolving -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        androidx.compose.material3.CircularProgressIndicator(color = SDColors.BrandRed)
+                resolving -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        androidx.compose.material3.CircularProgressIndicator(color = StreamDockRed)
                         Spacer(Modifier.height(14.dp))
-                        Text("Finding a playable stream…", color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+                        Text("Finding a playable stream…", color = StreamDockTextMuted, fontSize = 14.sp)
                     }
-                    failure != null -> Column(
-                        Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("Can't play this link", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Couldn't start playback", color = StreamDockTextDark, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
-                        Text(failure.orEmpty(), color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp, textAlign = TextAlign.Center)
+                        Text(failure.orEmpty(), color = StreamDockTextMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
                         if (onOpenExternally != null || sourceUrl != null) {
-                            Spacer(Modifier.height(16.dp))
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(SDColors.BrandGradientDiagonal)
-                                    .clickable {
-                                        onOpenExternally?.invoke() ?: openUrl(context, sourceUrl ?: url)
-                                        onDismiss()
-                                    }
-                                    .padding(horizontal = 20.dp, vertical = 11.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Spacer(Modifier.height(18.dp))
+                            Box(Modifier.clip(RoundedCornerShape(24.dp)).background(StreamDockRed)
+                                .clickable { onOpenExternally?.invoke() ?: openUrl(context, sourceUrl ?: url); onDismiss() }
+                                .padding(horizontal = 20.dp, vertical = 11.dp), contentAlignment = Alignment.Center) {
                                 Text("Open original platform", color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             }
-            if (!hasSound && resolvedAudioUri.isNullOrBlank()) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "This source only provided a video track. Try a combined audio + video option for sound.",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 12.sp
-                )
-            }
-            if (onOpenExternally != null) {
-                Text(
-                    "Open in another app",
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenExternally(); onDismiss() }
-                        .padding(horizontal = 10.dp, vertical = 9.dp)
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun NativeMediaSurface(uri: String, audioUri: String?, referer: String?) {
-    val context = LocalContext.current
-    val player = remember(uri, audioUri, referer) {
-        val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-            .setUserAgent(HttpClients.USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-        if (!referer.isNullOrBlank()) {
-            httpFactory.setDefaultRequestProperties(mapOf("Referer" to referer))
-        }
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-            androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory)
+private fun NativeMediaSurface(
+    uri: String,
+    audioUri: String?,
+    referer: String?,
+    title: String,
+    artistName: String,
+    audioOnly: Boolean,
+    artworkUrl: String?,
+    qualityOptions: List<DownloadOption>,
+    selectedQualityId: String?,
+    startPositionMs: Long,
+    onQualitySelected: (DownloadOption, Long) -> Unit,
+    onDownloadClick: () -> Unit,
+    onOpenOriginalUrl: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier) {
+        StreamDockPlayerSurface(
+            uri = uri,
+            audioUri = audioUri,
+            referer = referer,
+            title = title,
+            artistName = artistName,
+            audioOnly = audioOnly,
+            artworkUrl = artworkUrl,
+            qualityOptions = qualityOptions,
+            selectedQualityId = selectedQualityId,
+            startPositionMs = startPositionMs,
+            onQualitySelected = onQualitySelected,
+            onDownloadClick = onDownloadClick,
+            onOpenOriginalUrl = onOpenOriginalUrl,
+            onBack = onBack
         )
-        androidx.media3.exoplayer.ExoPlayer.Builder(context)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .build()
-            .apply {
-                setAudioAttributes(
-                    androidx.media3.common.AudioAttributes.Builder()
-                        .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                        .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
-                        .build(),
-                    true
-                )
-                val videoItem = androidx.media3.common.MediaItem.fromUri(Uri.parse(uri))
-                if (!audioUri.isNullOrBlank()) {
-                    val audioItem = androidx.media3.common.MediaItem.fromUri(Uri.parse(audioUri))
-                    setMediaSource(
-                        androidx.media3.exoplayer.source.MergingMediaSource(
-                            mediaSourceFactory.createMediaSource(videoItem),
-                            mediaSourceFactory.createMediaSource(audioItem)
-                        )
-                    )
-                } else {
-                    setMediaItem(videoItem)
-                }
-                prepare()
-                playWhenReady = true
-            }
     }
-    androidx.compose.runtime.DisposableEffect(player) {
-        onDispose { player.release() }
-    }
-    AndroidView(
-        factory = { ctx ->
-            androidx.media3.ui.PlayerView(ctx).apply {
-                this.player = player
-                useController = true
-                controllerAutoShow = true
-                controllerShowTimeoutMs = 4_000
-                keepScreenOn = true
-                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-            }
-        },
-        update = { it.player = player },
-        modifier = Modifier.fillMaxSize(),
-        onRelease = { view -> view.player = null }
-    )
 }
+
 @Composable
 private fun OptionRow(option: DownloadOption, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
