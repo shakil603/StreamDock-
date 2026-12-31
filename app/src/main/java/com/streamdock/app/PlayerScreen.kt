@@ -419,10 +419,15 @@ fun StreamDockPlayerScreen(
         SpeedSelectionDialog(selectedSpeed) { rate -> player.setPlaybackSpeed(rate); showSpeedMenu = false }
     }
     if (showQualityMenu && isAudioMode && qualityOptions.isNotEmpty()) {
-        QualitySelectionDialog(qualityOptions, activeQuality?.id) { option ->
-            onQualitySelected(option, player.currentPosition)
-            showQualityMenu = false
-        }
+        QualitySelectionDialog(
+            options = qualityOptions,
+            selectedId = activeQuality?.id,
+            onSelect = { option ->
+                onQualitySelected(option, player.currentPosition)
+                showQualityMenu = false
+            },
+            onDismiss = { showQualityMenu = false }
+        )
     }
     if (showSleepDialog) {
         AlertDialog(
