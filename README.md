@@ -56,12 +56,13 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 - **Share to StreamDock** — অন্য অ্যাপ থেকে লিংক share করলেই download option
   খুলবে.
 - **একটি native audio/video player** — পুরনো embedded WebView player সরিয়ে
-  AndroidX Media3-ভিত্তিক নিজস্ব player: YouTube/Bilibili-সহ supported URL
-  resolve করে চলে, এবং downloaded local audio/video-ও একই player-এ চলে.
-  Seek, pause/play, audio focus, adaptive/HLS playback, আলাদা audio+video
-  track playback, এবং player-এর track/speed controls রয়েছে. Original platform
-  URL দরকার হলে আলাদা করে open করা যায়; প্রত্যেক সাইটে playback extraction
-  availability ও DRM/login restrictions-এর ওপর নির্ভরশীল.
+  AndroidX Media3 playback engine-এর ওপর StreamDock-এর নিজস্ব Compose controls
+  (stock platform controller নয়): ভিডিও surface, আলাদা artwork/waveform-সহ
+  audio screen, seek, play/pause, ±10 সেকেন্ড, repeat, volume, speed, audio
+  track ও subtitle নির্বাচন এবং retry. YouTube/Bilibili-সহ supported URL ও
+  downloaded local audio/video একই player-এ চলে. Original URL আলাদা করে open
+  করা যায়; playback extraction availability এবং DRM/login restrictions-এর
+  ওপর নির্ভরশীল.
 - **কোয়ালিটি অপশন** — With sound (progressive), Video + Audio merge
   (MP4/M4A), এবং Audio only। Merge ফোনেই হয় (MediaMuxer); unsupported
   merge হলে video-only ফাইল silently save করা হয় না, clear error দেখায়.

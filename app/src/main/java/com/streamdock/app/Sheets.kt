@@ -1,5 +1,24 @@
 package com.streamdock.app
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,7 +41,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,15 +51,10 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -96,8 +109,9 @@ fun OptionsSheet(
     // sound; a video-only stream can still be previewed (muted).
     val playable = media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
         ?: media.options.firstOrNull { it.kind != OptionKind.AUDIO }
+        ?: media.options.firstOrNull { it.kind == OptionKind.AUDIO }
     val playableHasSound = playable?.kind == OptionKind.PROGRESSIVE ||
-        playable?.kind == OptionKind.DIRECT
+        playable?.kind == OptionKind.DIRECT || playable?.kind == OptionKind.AUDIO
     var showPlayer by remember(media.sourceUrl) { mutableStateOf(false) }
     var descriptionExpanded by remember(media.sourceUrl) { mutableStateOf(false) }
 
@@ -353,6 +367,8 @@ fun OptionsSheet(
                 hasSound = playableHasSound || !option.audioUrl.isNullOrBlank(),
                 sourceUrl = media.sourceUrl,
                 audioUrl = option.audioUrl,
+                audioOnly = option.kind == OptionKind.AUDIO,
+                artworkUrl = media.thumbUrl,
                 onDismiss = { showPlayer = false }
             )
         }
@@ -371,6 +387,8 @@ fun VideoPlayerDialog(
     hasSound: Boolean = true,
     sourceUrl: String? = null,
     audioUrl: String? = null,
+    audioOnly: Boolean = false,
+    artworkUrl: String? = null,
     onOpenExternally: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -395,7 +413,8 @@ fun VideoPlayerDialog(
         resolving = true
         try {
             val media = EngineResolver.resolveLink(context, sourceUrl ?: url)
-            val option = media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
+            val option = (if (audioOnly) media.options.firstOrNull { it.kind == OptionKind.AUDIO } else null)
+                ?: media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
                 ?: media.options.firstOrNull { it.kind == OptionKind.DIRECT }
                 ?: media.options.firstOrNull { it.kind == OptionKind.MERGED }
                 ?: media.options.firstOrNull()
@@ -419,69 +438,65 @@ fun VideoPlayerDialog(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Color(0xFF090B10))
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .background(Color(0xFF090B12))
+                .padding(horizontal = 18.dp, vertical = 12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        title.ifBlank { "StreamDock Player" },
+                        title.ifBlank { if (audioOnly) "Audio player" else "Video player" },
                         color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "StreamDock • ${if (url.startsWith("content:") || url.startsWith("file:")) "Library" else UrlUtils.platformLabelFor(sourceUrl ?: url)}",
-                        color = Color.White.copy(alpha = 0.64f),
-                        fontSize = 11.sp
+                        "${if (audioOnly) "AUDIO" else "VIDEO"}  •  ${if (url.startsWith("content:") || url.startsWith("file:")) "LIBRARY" else UrlUtils.platformLabelFor(sourceUrl ?: url).uppercase()}",
+                        color = Color(0xFFA5A9B8),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.2.sp
                     )
                 }
                 Text(
-                    "Close",
+                    "×",
                     color = Color.White,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 27.sp,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .clickable { onDismiss() }
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                val playableUri = resolvedUri
-                when {
-                    playableUri != null -> NativeMediaSurface(
-                        uri = playableUri,
-                        audioUri = resolvedAudioUri,
-                        referer = sourceUrl
-                    )
-                    resolving -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        androidx.compose.material3.CircularProgressIndicator(color = SDColors.BrandRed)
+            Spacer(Modifier.height(12.dp))
+
+            when {
+                resolvedUri != null -> NativeMediaSurface(
+                    uri = resolvedUri!!,
+                    audioUri = resolvedAudioUri,
+                    referer = sourceUrl,
+                    title = title,
+                    audioOnly = audioOnly,
+                    artworkUrl = artworkUrl,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+                resolving -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        androidx.compose.material3.CircularProgressIndicator(color = Color(0xFFFF4B5C))
                         Spacer(Modifier.height(14.dp))
-                        Text("Finding a playable stream…", color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+                        Text("Finding a playable stream…", color = Color.White.copy(alpha = 0.78f), fontSize = 14.sp)
                     }
-                    failure != null -> Column(
-                        Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("Can't play this link", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                else -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Couldn't start playback", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
                         Text(failure.orEmpty(), color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp, textAlign = TextAlign.Center)
                         if (onOpenExternally != null || sourceUrl != null) {
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(18.dp))
                             Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(24.dp))
+                                Modifier.clip(RoundedCornerShape(24.dp))
                                     .background(SDColors.BrandGradientDiagonal)
                                     .clickable {
                                         onOpenExternally?.invoke() ?: openUrl(context, sourceUrl ?: url)
@@ -489,96 +504,365 @@ fun VideoPlayerDialog(
                                     }
                                     .padding(horizontal = 20.dp, vertical = 11.dp),
                                 contentAlignment = Alignment.Center
-                            ) {
-                                Text("Open original platform", color = Color.White, fontWeight = FontWeight.Bold)
-                            }
+                            ) { Text("Open original platform", color = Color.White, fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
             }
-            if (!hasSound && resolvedAudioUri.isNullOrBlank()) {
-                Spacer(Modifier.height(8.dp))
+
+            if (!hasSound && resolvedAudioUri.isNullOrBlank() && !audioOnly) {
                 Text(
-                    "This source only provided a video track. Try a combined audio + video option for sound.",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 12.sp
+                    "This source has no audio track.",
+                    color = Color(0xFFB8BBC6),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
             if (onOpenExternally != null) {
                 Text(
                     "Open in another app",
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenExternally(); onDismiss() }
-                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                    color = Color(0xFFB8BBC6),
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { onOpenExternally(); onDismiss() }.padding(vertical = 8.dp)
                 )
             }
         }
     }
 }
 
+/** Own StreamDock-designed UI; Media3 is only the playback engine/surface. */
 @Composable
-private fun NativeMediaSurface(uri: String, audioUri: String?, referer: String?) {
+private fun NativeMediaSurface(
+    uri: String,
+    audioUri: String?,
+    referer: String?,
+    title: String,
+    audioOnly: Boolean,
+    artworkUrl: String?,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
-    val player = remember(uri, audioUri, referer) {
+    val player = remember(uri, audioUri, referer, audioOnly) {
         val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
             .setUserAgent(HttpClients.USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-        if (!referer.isNullOrBlank()) {
-            httpFactory.setDefaultRequestProperties(mapOf("Referer" to referer))
-        }
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+        if (!referer.isNullOrBlank()) httpFactory.setDefaultRequestProperties(mapOf("Referer" to referer))
+        val sourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
             androidx.media3.datasource.DefaultDataSource.Factory(context, httpFactory)
         )
         androidx.media3.exoplayer.ExoPlayer.Builder(context)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactory(sourceFactory)
             .build()
             .apply {
                 setAudioAttributes(
                     androidx.media3.common.AudioAttributes.Builder()
                         .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                        .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .setContentType(
+                            if (audioOnly) androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC
+                            else androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE
+                        )
                         .build(),
                     true
                 )
-                val videoItem = androidx.media3.common.MediaItem.fromUri(Uri.parse(uri))
+                val mainItem = androidx.media3.common.MediaItem.fromUri(Uri.parse(uri))
                 if (!audioUri.isNullOrBlank()) {
-                    val audioItem = androidx.media3.common.MediaItem.fromUri(Uri.parse(audioUri))
+                    val separateAudio = androidx.media3.common.MediaItem.fromUri(Uri.parse(audioUri))
                     setMediaSource(
                         androidx.media3.exoplayer.source.MergingMediaSource(
-                            mediaSourceFactory.createMediaSource(videoItem),
-                            mediaSourceFactory.createMediaSource(audioItem)
+                            sourceFactory.createMediaSource(mainItem),
+                            sourceFactory.createMediaSource(separateAudio)
                         )
                     )
-                } else {
-                    setMediaItem(videoItem)
-                }
+                } else setMediaItem(mainItem)
                 prepare()
                 playWhenReady = true
             }
     }
+
+    var positionMs by remember(player) { mutableStateOf(0L) }
+    var durationMs by remember(player) { mutableStateOf(0L) }
+    var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
+    var isBuffering by remember(player) { mutableStateOf(true) }
+    var playerError by remember(player) { mutableStateOf<String?>(null) }
+    var showTracks by remember(player) { mutableStateOf(false) }
+    var showSpeedMenu by remember(player) { mutableStateOf(false) }
+    var isSeeking by remember(player) { mutableStateOf(false) }
+    var seekPreview by remember(player) { mutableStateOf(0f) }
+
     androidx.compose.runtime.DisposableEffect(player) {
-        onDispose { player.release() }
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playerError = error.message ?: "Playback failed. The stream may have expired or be unsupported."
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
     }
-    AndroidView(
-        factory = { ctx ->
-            androidx.media3.ui.PlayerView(ctx).apply {
-                this.player = player
-                useController = true
-                controllerAutoShow = true
-                controllerShowTimeoutMs = 4_000
-                keepScreenOn = true
-                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+
+    LaunchedEffect(player) {
+        while (true) {
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            durationMs = player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+            isPlaying = player.isPlaying
+            isBuffering = player.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+            delay(400)
+        }
+    }
+
+    Column(
+        modifier.fillMaxWidth().background(Color(0xFF10121B)),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (audioOnly) {
+            Box(
+                Modifier.weight(1f).fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xFF20253A), Color(0xFF10121B)))),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.size(248.dp).shadow(24.dp, RoundedCornerShape(28.dp))
+                            .clip(RoundedCornerShape(28.dp)).background(Color(0xFF262A39)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!artworkUrl.isNullOrBlank()) {
+                            RemoteThumb(artworkUrl, title, Modifier.fillMaxSize())
+                        } else {
+                            Text("♫", color = Color(0xFFFF6372), fontSize = 112.sp, fontWeight = FontWeight.Light)
+                        }
+                        if (isBuffering) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = Color.White, modifier = Modifier.size(38.dp), strokeWidth = 3.dp
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(26.dp))
+                    Text("NOW PLAYING", color = Color(0xFFFF6372), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Spacer(Modifier.height(5.dp))
+                    Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+                    Spacer(Modifier.height(14.dp))
+                    AudioWaveform(isPlaying, positionMs)
+                }
+            }
+        } else {
+            Box(
+                Modifier.weight(1f).fillMaxWidth().background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        androidx.media3.ui.PlayerView(ctx).apply {
+                            this.player = player
+                            useController = false
+                            keepScreenOn = true
+                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setShowBuffering(androidx.media3.ui.PlayerView.SHOW_BUFFERING_NEVER)
+                        }
+                    },
+                    update = { it.player = player },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = { it.player = null }
+                )
+                if (isBuffering && playerError == null) {
+                    androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.size(34.dp))
+                }
+                if (!isPlaying || playerError != null) {
+                    Box(
+                        Modifier.size(62.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.58f))
+                            .clickable {
+                                if (playerError != null) {
+                                    playerError = null
+                                    player.prepare()
+                                    player.play()
+                                } else player.play()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(if (playerError == null) "▶" else "↻", color = Color.White, fontSize = 25.sp)
+                    }
+                }
+                if (playerError != null) {
+                    Text(
+                        playerError.orEmpty(), color = Color.White, fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(14.dp), textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        Column(Modifier.fillMaxWidth().background(Color(0xFF10121B)).padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 18.dp)) {
+            val progress = if (durationMs > 0L) {
+                if (isSeeking) seekPreview else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            Slider(
+                value = progress,
+                onValueChange = { seekPreview = it; isSeeking = true },
+                onValueChangeFinished = {
+                    if (durationMs > 0L) player.seekTo((seekPreview * durationMs).toLong())
+                    isSeeking = false
+                },
+                enabled = durationMs > 0L,
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = Color(0xFFFF6372), activeTrackColor = Color(0xFFFF6372),
+                    inactiveTrackColor = Color(0xFF393D4A)
+                )
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatPlayerTime(if (isSeeking) (seekPreview * durationMs).toLong() else positionMs), color = Color(0xFFAEB2C0), fontSize = 11.sp)
+                Text(if (durationMs > 0L) formatPlayerTime(durationMs) else "LIVE", color = Color(0xFFAEB2C0), fontSize = 11.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                PlayerControl("↻", "Repeat", Modifier.weight(1f)) {
+                    player.repeatMode = if (player.repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE)
+                        androidx.media3.common.Player.REPEAT_MODE_OFF else androidx.media3.common.Player.REPEAT_MODE_ONE
+                }
+                PlayerControl("−10", "Back", Modifier.weight(1f)) { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) }
+                Box(
+                    Modifier.size(58.dp).clip(CircleShape).background(Color(0xFFFF6372)).clickable {
+                        if (player.isPlaying) player.pause() else player.play()
+                    }, contentAlignment = Alignment.Center
+                ) { Text(if (isPlaying) "Ⅱ" else "▶", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold) }
+                PlayerControl("+10", "Forward", Modifier.weight(1f)) {
+                    val end = if (durationMs > 0) durationMs else Long.MAX_VALUE
+                    player.seekTo((player.currentPosition + 10_000L).coerceAtMost(end))
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    PlayerControl("${player.playbackParameters.speed}×", "Speed") { showSpeedMenu = true }
+                    DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { rate ->
+                            DropdownMenuItem(
+                                text = { Text(if (rate == 1f) "Normal · 1×" else "${rate}×") },
+                                onClick = { player.setPlaybackSpeed(rate); showSpeedMenu = false }
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                TextButton(onClick = { showTracks = true }) {
+                    Text("♫ Audio / subtitles", color = Color(0xFFD8DAE2), fontSize = 12.sp)
+                }
+                if (playerError != null) {
+                    TextButton(onClick = { playerError = null; player.prepare(); player.play() }) {
+                        Text("Retry", color = Color(0xFFFF6372), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTracks) PlayerTracksDialog(player, onDismiss = { showTracks = false })
+}
+
+@Composable
+private fun PlayerControl(label: String, caption: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 5.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(caption, color = Color(0xFF9EA3B2), fontSize = 9.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun AudioWaveform(playing: Boolean, tick: Long) {
+    Canvas(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 28.dp)) {
+        val bars = thirtyBars
+        val gap = size.width / (bars * 1.0f)
+        val mid = size.height / 2f
+        for (i in 0 until bars) {
+            val wave = if (playing) kotlin.math.abs(kotlin.math.sin((tick / 220.0) + i * 0.72)).toFloat() else 0.16f
+            val h = size.height * (0.12f + wave * 0.75f)
+            drawRoundRect(
+                color = Color(0xFFFF6372).copy(alpha = 0.48f + wave * 0.52f),
+                topLeft = androidx.compose.ui.geometry.Offset(i * gap + gap * 0.28f, mid - h / 2f),
+                size = androidx.compose.ui.geometry.Size(gap * 0.42f, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(gap * 0.2f)
+            )
+        }
+    }
+}
+
+private const val thirtyBars = 30
+
+private fun formatPlayerTime(ms: Long): String {
+    val total = (ms / 1_000L).coerceAtLeast(0L)
+    val hours = total / 3_600L
+    val minutes = (total % 3_600L) / 60L
+    val seconds = total % 60L
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+    else "%d:%02d".format(minutes, seconds)
+}
+
+@Composable
+private fun PlayerTracksDialog(player: androidx.media3.common.Player, onDismiss: () -> Unit) {
+    val groups = player.currentTracks.groups
+    val audioGroups = groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO }
+    val textGroups = groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_TEXT }
+    var volume by remember(player) { mutableStateOf(player.volume) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Playback options") },
+        text = {
+            Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                Text("Volume", fontWeight = FontWeight.SemiBold)
+                Slider(value = volume, onValueChange = { volume = it; player.volume = it })
+                Text("Audio track", fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_AUDIO).build()
+                }) { Text("Automatic") }
+                audioGroups.forEach { group ->
+                    for (i in 0 until group.length) {
+                        val format = group.getTrackFormat(i)
+                        val label = format.label?.takeIf { it.isNotBlank() }
+                            ?: format.language?.takeIf { it.isNotBlank() }
+                            ?: "Audio ${i + 1}"
+                        TextButton(onClick = {
+                            val override = androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, listOf(i))
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_AUDIO)
+                                .addOverride(override).build()
+                        }) { Text("${if (group.isTrackSelected(i)) "✓ " else ""}$label") }
+                    }
+                }
+                Text("Subtitles", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                TextButton(onClick = {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, true).build()
+                }) { Text("Off") }
+                textGroups.forEach { group ->
+                    for (i in 0 until group.length) {
+                        val format = group.getTrackFormat(i)
+                        val label = format.label?.takeIf { it.isNotBlank() }
+                            ?: format.language?.takeIf { it.isNotBlank() }
+                            ?: "Subtitle ${i + 1}"
+                        TextButton(onClick = {
+                            val override = androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, listOf(i))
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, false)
+                                .clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_TEXT)
+                                .addOverride(override).build()
+                        }) { Text("${if (group.isTrackSelected(i)) "✓ " else ""}$label") }
+                    }
+                }
+                if (audioGroups.isEmpty() && textGroups.isEmpty()) {
+                    Text("This media has no alternate audio tracks or subtitles.", color = SDColors.GrayText)
+                }
             }
         },
-        update = { it.player = player },
-        modifier = Modifier.fillMaxSize(),
-        onRelease = { view -> view.player = null }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
     )
 }
+
 @Composable
 private fun OptionRow(option: DownloadOption, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)

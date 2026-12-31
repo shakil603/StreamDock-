@@ -753,6 +753,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                 title = item.title,
                 url = item.uri,
                 hasSound = true,
+                audioOnly = item.mime.startsWith("audio/") || item.ext.lowercase() in setOf("mp3", "m4a", "aac", "opus", "ogg", "flac", "wav"),
+                artworkUrl = item.thumbUrl,
                 onOpenExternally = { openLibraryItem(context, item) },
                 onDismiss = { playingItem = null }
             )
@@ -769,6 +771,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                     url = cardUrl,
                     hasSound = true,
                     sourceUrl = cardUrl,
+                    artworkUrl = cardToPlay.thumbUrl,
                     onOpenExternally = { openStreamExternally(context, cardUrl) },
                     onDismiss = { playingCard = null }
                 )
