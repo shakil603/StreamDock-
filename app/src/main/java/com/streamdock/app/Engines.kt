@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -148,6 +149,10 @@ object UrlUtils {
             matches("dailymotion.com") -> "Dailymotion"
             matches("twitch.tv") -> "Twitch"
             matches("bilibili.com") || matches("bilibili.tv") -> "Bilibili"
+            matches("nicovideo.jp") -> "Niconico"
+            matches("reddit.com") -> "Reddit"
+            matches("bandcamp.com") -> "Bandcamp"
+            matches("peertube") -> "PeerTube"
             else -> host
         }
     }
@@ -258,12 +263,33 @@ object YtDlpEngine {
                     url = url,
                     viewCount = o.optLong("view_count").takeIf { it > 0L } ?: 0L,
                     platform = label,
-                    isLive = isLive
+                    isLive = isLive,
+                    engine = "yt-dlp"
                 )
             )
         }
         cards
     }
+
+    /** Real list of all sites supported by the bundled yt-dlp engine. */
+    suspend fun supportedSites(context: Context): List<String> =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val json = callBridge("supported_sites")
+            val error = json.optString("error")
+            val arr = json.optJSONArray("sites")
+            if (error.isNotBlank() && (arr == null || arr.length() == 0)) {
+                throw IOException(friendlyError(error))
+            }
+            val sites = mutableListOf<String>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val name = arr.optString(i)
+                    if (name.isNotBlank()) sites.add(name)
+                }
+            }
+            sites.sorted()
+        }
 
     private fun callBridge(function: String, vararg args: Any): JSONObject {
         val py = try {
@@ -714,7 +740,21 @@ object NewPipeYouTubeEngine {
         }
     }
 
-    suspend fun resolve(context: Context, url: String): ResolvedMedia =
+    suspend fun resolve(context: Context, url: String): ResolvedMedia {
+        // The extractor must be created only after NewPipe has been initialized;
+        // this also makes a cold start after an earlier initialization failure safe.
+        init(context)
+        return resolveWith(context, ServiceList.YouTube.getStreamExtractor(url), url, "YouTube")
+    }
+
+    /** Shared extraction path for any NewPipeExtractor service (YouTube,
+     *  SoundCloud, PeerTube, MediaCCC, Bandcamp), with yt-dlp fallback. */
+    internal suspend fun resolveWith(
+        context: Context,
+        extractor: StreamExtractor,
+        url: String,
+        platformLabel: String
+    ): ResolvedMedia =
         withContext(Dispatchers.IO) {
             init(context)
             val problems = mutableListOf<String>()
@@ -729,7 +769,6 @@ object NewPipeYouTubeEngine {
                 // player client. Going through StreamExtractor directly
                 // keeps the metadata and lets each stream list fail (or
                 // succeed) independently, with the real cause logged.
-                val extractor = ServiceList.YouTube.getStreamExtractor(url)
                 extractor.fetchPage()
                 val fetched = fetchMetadata(extractor)
                 metadata = fetched
@@ -756,7 +795,9 @@ object NewPipeYouTubeEngine {
                     },
                     isLive = isLive,
                     hlsUrl = hlsUrl,
-                    dashUrl = dashUrl
+                    dashUrl = dashUrl,
+                    platformLabel = platformLabel,
+                    engineLabel = "NewPipeExtractor"
                 )
                 if (resolved.options.isNotEmpty()) {
                     DiagnosticLog.log(
@@ -788,7 +829,7 @@ object NewPipeYouTubeEngine {
                 val detail = t.message?.takeIf { it.isNotBlank() }
                     ?: t.javaClass.simpleName
                 throw IOException(
-                    "Couldn't extract this YouTube link. " +
+                    "Couldn't extract this $platformLabel link. " +
                         problems.joinToString(" ") +
                         " yt-dlp fallback also failed: $detail",
                     t
@@ -1119,7 +1160,11 @@ object NewPipeYouTubeEngine {
         )
     }
 
-    private fun toCards(items: List<InfoItem>): List<VideoCard> =
+    internal fun toCards(
+        items: List<InfoItem>,
+        platformLabel: String = "YouTube",
+        engineLabel: String = "NewPipeExtractor"
+    ): List<VideoCard> =
         items.mapNotNull { item ->
             val s = item as? StreamInfoItem ?: return@mapNotNull null
             val url = s.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -1129,19 +1174,20 @@ object NewPipeYouTubeEngine {
             val published = s.textualUploadDate?.takeIf { it.isNotBlank() }
             val viewsLine = listOfNotNull(views.takeIf { it.isNotBlank() }, published)
                 .joinToString(" • ")
-                .ifBlank { "YouTube" }
+                .ifBlank { platformLabel }
             val isLive = s.streamType == StreamType.LIVE_STREAM ||
                 s.streamType == StreamType.AUDIO_LIVE_STREAM
             VideoCard(
                 title = title,
-                channel = s.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube",
+                channel = s.uploaderName?.takeIf { it.isNotBlank() } ?: platformLabel,
                 viewsLine = if (isLive) "LIVE now".takeIf { views.isBlank() } ?: viewsLine else viewsLine,
                 duration = if (isLive) "LIVE" else Formatters.formatDuration(s.duration),
                 thumbUrl = thumb,
                 url = url,
                 viewCount = if (s.viewCount > 0) s.viewCount else 0L,
-                platform = "YouTube",
-                isLive = isLive
+                platform = platformLabel,
+                isLive = isLive,
+                engine = engineLabel
             )
         }
 
@@ -1153,7 +1199,9 @@ object NewPipeYouTubeEngine {
         videoOnlyStreams: List<VideoStream>,
         isLive: Boolean = false,
         hlsUrl: String = "",
-        dashUrl: String = ""
+        dashUrl: String = "",
+        platformLabel: String = "YouTube",
+        engineLabel: String = "NewPipeExtractor"
     ): ResolvedMedia {
         val title = metadata.title.ifBlank { "Untitled video" }
         val uploader = metadata.uploader.ifBlank { "YouTube" }
@@ -1382,12 +1430,12 @@ object NewPipeYouTubeEngine {
             thumbUrl = thumb,
             durationText = if (isLive && durationText.isBlank()) "LIVE" else durationText,
             viewsText = viewsText,
-            platformLabel = "YouTube",
+            platformLabel = platformLabel,
             sourceUrl = sourceUrl,
             options = options,
             description = metadata.description,
             uploadDateText = metadata.uploadDateText,
-            engineLabel = "NewPipeExtractor",
+            engineLabel = engineLabel,
             isLive = isLive
         )
     }
@@ -1445,14 +1493,14 @@ object TrendingFetcher {
 }
 
 /**
- * Routes a pasted link to exactly one engine:
+ * Routes a pasted link through the available open-source engines:
  * - YouTube -> NewPipeExtractor first, yt-dlp fallback only when
  *   NewPipeExtractor returns no downloadable streams
+ * - SoundCloud/PeerTube/MediaCCC/Bandcamp -> matching NewPipe service first
  * - every other platform -> yt-dlp running as Python through Chaquopy
  *
- * Keeping the routes separate makes failures predictable. The YouTube
- * yt-dlp fallback is explicit and logged in the in-app log (and labelled
- * in the detail sheet), never a silent different service.
+ * The engine used for the result is labelled in the in-app log and detail
+ * sheet, so a fallback is never hidden from the user.
  */
 object EngineResolver {
     suspend fun resolveLink(context: Context, rawUrl: String): ResolvedMedia {
@@ -1460,9 +1508,77 @@ object EngineResolver {
         return if (UrlUtils.isYouTubeUrl(url)) {
             NewPipeYouTubeEngine.resolve(context, url)
         } else {
-            YtDlpEngine.resolve(context, url)
+            // NewPipeExtractor natively covers SoundCloud, PeerTube,
+            // MediaCCC and Bandcamp; every other supported site goes to
+            // yt-dlp (1000+ platforms).
+            NewPipeMultiEngine.resolve(context, url)
+                ?: YtDlpEngine.resolve(context, url)
         }
     }
+}
+
+/**
+ * NewPipeExtractor's non-YouTube services (SoundCloud, PeerTube, MediaCCC,
+ * Bandcamp) plus keyword search across all 5 bundled services.
+ */
+object NewPipeMultiEngine {
+
+    /** Returns null when no NewPipe service accepts [url] or extraction fails. */
+    suspend fun resolve(context: Context, url: String): ResolvedMedia? =
+        withContext(Dispatchers.IO) {
+            NewPipeYouTubeEngine.init(context)
+            val service = ServiceList.all().firstOrNull { s ->
+                runCatching { s.getStreamLHFactory().acceptUrl(url) }.getOrDefault(false)
+            } ?: return@withContext null
+            val label = runCatching { service.getServiceInfo().getName() }
+                .getOrDefault("NewPipeExtractor")
+            try {
+                NewPipeYouTubeEngine.resolveWith(
+                    context,
+                    service.getStreamExtractor(url),
+                    url,
+                    label
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                DiagnosticLog.error("newpipe service resolve ($label)", t)
+                null
+            }
+        }
+
+    /** Search one NewPipe service by its display name. */
+    suspend fun searchService(
+        context: Context,
+        serviceName: String,
+        query: String
+    ): List<VideoCard> = withContext(Dispatchers.IO) {
+        NewPipeYouTubeEngine.init(context)
+        val service = ServiceList.all().firstOrNull {
+            it.getServiceInfo().getName().equals(serviceName, ignoreCase = true)
+        } ?: return@withContext emptyList()
+        try {
+            val extractor = service.getSearchExtractor(query)
+            extractor.fetchPage()
+            val first = extractor.initialPage ?: return@withContext emptyList()
+            val label = service.getServiceInfo().getName()
+            NewPipeYouTubeEngine.toCards(first.items, platformLabel = label)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            DiagnosticLog.error("newpipe service search ($serviceName)", t)
+            emptyList()
+        }
+    }
+
+    suspend fun searchAllServices(context: Context, query: String): List<VideoCard> =
+        withContext(Dispatchers.IO) {
+            val results = mutableListOf<VideoCard>()
+            for (service in ServiceList.all()) {
+                val label = runCatching { service.getServiceInfo().getName() }.getOrDefault("")
+                if (label.isBlank()) continue
+                results.addAll(searchService(context, label, query))
+            }
+            results.distinctBy { it.url ?: it.title }
+        }
 }
 
 /**
@@ -1514,7 +1630,8 @@ object PlatformFeeds {
                             thumbUrl = o.optString("pic").takeIf { it.isNotBlank() },
                             url = "https://www.bilibili.com/video/$bvid",
                             viewCount = views,
-                            platform = "Bilibili"
+                            platform = "Bilibili",
+                            engine = "Bilibili popular API"
                         )
                     )
                 }
@@ -1522,10 +1639,19 @@ object PlatformFeeds {
             }
         }
 
-    /** yt-dlp search prefix supported by a platform, if any. */
-    fun searchSourceFor(platform: Platform, query: String): String? = when (platform) {
-        Platform.BILIBILI -> "bilisearch12:$query"
-        else -> null
+    /** yt-dlp search prefix / URL supported by a platform, if any. */
+    fun searchSourceFor(platform: Platform, query: String): String? {
+        val q = query.trim()
+        if (q.isBlank()) return null
+        val encoded = java.net.URLEncoder.encode(q, "UTF-8").replace("+", "%20")
+        return when (platform) {
+            Platform.YOUTUBE, Platform.ALL -> "ytsearch16:$q"
+            Platform.BILIBILI -> "bilisearch16:$q"
+            Platform.SOUNDCLOUD -> "scsearch16:$q"
+            Platform.NICONICO -> "nicosearch16:$q"
+            Platform.DAILYMOTION -> "https://www.dailymotion.com/search/$encoded/videos"
+            else -> null
+        }
     }
 
     /** Real cards for a non-YouTube platform chip. */
@@ -1543,6 +1669,14 @@ object PlatformFeeds {
                 "Bilibili"
             )
         }
-        else -> emptyList()
+        Platform.SOUNDCLOUD -> YtDlpEngine.platformFeed(
+            context, "scsearch16:music", limit, "SoundCloud"
+        )
+        else -> {
+            val source = searchSourceFor(platform, "popular")
+            if (source != null) {
+                YtDlpEngine.platformFeed(context, source, limit, platform.label)
+            } else emptyList()
+        }
     }
 }

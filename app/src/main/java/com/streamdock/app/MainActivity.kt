@@ -86,8 +86,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -216,6 +214,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var requestSeq by remember { mutableStateOf(0) }
     var showPasteSheet by remember { mutableStateOf(false) }
     var showReportSheet by remember { mutableStateOf(false) }
+    var showSitesSheet by remember { mutableStateOf(false) }
+    var showSearchSettings by remember { mutableStateOf(false) }
     // Library item currently playing in the in-app player dialog.
     var playingItem by remember { mutableStateOf<LibraryItem?>(null) }
     // Video card currently previewed in the shared native Media3 player.
@@ -355,39 +355,19 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         val seq = requestSeq
         scope.launch {
             try {
-                // Multi-platform search: YouTube via NewPipeExtractor plus
-                // yt-dlp search for other platforms when supported (Bilibili).
-                val ytJob: Deferred<Pair<NewPipeYouTubeEngine.Pager, List<VideoCard>>>? =
-                    if (platform == Platform.ALL || platform == Platform.YOUTUBE) {
-                        async {
-                            val p = NewPipeYouTubeEngine.searchPager(context, query)
-                            p to p.loadNext()
-                        }
-                    } else null
-                val otherJob: Deferred<List<VideoCard>>? =
-                    if (platform == Platform.ALL || platform == Platform.BILIBILI) {
-                        val source = PlatformFeeds.searchSourceFor(Platform.BILIBILI, query)
-                        if (source != null) async {
-                            runCatching { YtDlpEngine.platformFeed(context, source, 10, "Bilibili") }
-                                .getOrDefault(emptyList())
-                        } else null
-                    } else null
-
-                val ytResult = ytJob?.await()
-                val otherCards: List<VideoCard> = otherJob?.await().orEmpty()
+                val outcome = VideoSearch.search(context, query, platform)
                 if (seq != requestSeq) return@launch
-                val pager = ytResult?.first
-                val results: List<VideoCard> = ytResult?.second.orEmpty() + otherCards
-                searchPager = pager
-                searchHasMore = pager?.hasMore == true
-                if (results.isEmpty()) {
+                searchPager = outcome.pager
+                searchHasMore = outcome.pager?.hasMore == true
+                if (outcome.cards.isEmpty()) {
                     sheet = ResolveSheetState.Error(
-                        title = "No results found",
-                        message = "Nothing matched \"$query\". Try different words or paste a link."
+                        title = "No ${platform.label} results",
+                        message = "Nothing matched \"$query\" via the open-source search engines. " +
+                            "Try another search engine in Me → Search engines, or paste a direct link."
                     )
                 } else {
-                    searchResults = results
-                    searchTitle = query
+                    searchResults = outcome.cards
+                    searchTitle = "$query • ${outcome.engineLabel}"
                     tab = Tab.HOME
                 }
             } catch (e: CancellationException) {
@@ -399,7 +379,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         title = "Search failed",
                         message = failureMessage(
                             t,
-                            "Search is unavailable right now. Check your connection and try again."
+                            "All open-source search engines failed. Check your connection or paste a link."
                         )
                     )
                 }
@@ -425,18 +405,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         }
         when {
             UrlUtils.isUrlLike(query) -> resolveUrl(query)
-            platform == Platform.YOUTUBE || platform == Platform.ALL -> submitSearch(query)
-            PlatformFeeds.searchSourceFor(platform, query) != null -> submitSearch(query)
-            else -> {
-                sheet = ResolveSheetState.Error(
-                    title = "Paste a ${platform.label} link",
-                    message = "StreamDock extracts media from ${platform.label} post links. " +
-                        "Keyword search isn't available for ${platform.label} without an account, " +
-                        "so copy the link of the post you want and paste it here.",
-                    actionLabel = "Open ${platform.label}",
-                    actionUrl = platform.homeUrl
-                )
-            }
+            platform == Platform.MORE -> showSitesSheet = true
+            else -> submitSearch(query)
         }
     }
 
@@ -519,9 +489,12 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         }
     }
 
-    /** Loads the real multi-platform shelf (Bilibili popular) for Home. */
+    /** Loads real cards from other platforms for the Home shelves. */
     fun loadOtherFeed() {
-        if (platform != Platform.ALL && platform != Platform.BILIBILI) {
+        val hasPublicFeed = platform == Platform.ALL || platform == Platform.BILIBILI ||
+            platform == Platform.SOUNDCLOUD || platform == Platform.NICONICO ||
+            platform == Platform.DAILYMOTION
+        if (!hasPublicFeed) {
             otherFeedCards = emptyList()
             otherFeedError = null
             return
@@ -530,7 +503,17 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         otherFeedError = null
         scope.launch {
             try {
-                otherFeedCards = PlatformFeeds.loadFeed(context, Platform.BILIBILI, 12)
+                otherFeedCards = when (platform) {
+                    Platform.ALL -> {
+                        val bili = runCatching { PlatformFeeds.loadFeed(context, Platform.BILIBILI, 12) }
+                            .getOrDefault(emptyList())
+                        val sc = runCatching {
+                            YtDlpEngine.platformFeed(context, "scsearch16:music", 6, "SoundCloud")
+                        }.getOrDefault(emptyList())
+                        bili + sc
+                    }
+                    else -> PlatformFeeds.loadFeed(context, platform, 12)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -616,6 +599,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         feedLoading = feedLoading,
                         feedError = feedError,
                         onRetryFeed = { feedReloadKey++ },
+                        onRetryOtherFeed = { loadOtherFeed() },
                         onCopyFeedError = {
                             ProblemReport.copy(
                                 context,
@@ -626,7 +610,14 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                                 )
                             )
                         },
-                        onPlatformSelect = { platform = it },
+                        onPlatformSelect = {
+                            platform = it
+                            searchResults = null
+                            searchPager = null
+                            searchHasMore = false
+                            searchFieldKey++
+                            if (it == Platform.MORE) showSitesSheet = true
+                        },
                         onCategorySelect = {
                             feedCategory = it
                             feedReloadKey++
@@ -692,6 +683,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
 
                     Tab.ME -> MeScreen(
                         onReportProblem = { showReportSheet = true },
+                        onOpenSearchSettings = { showSearchSettings = true },
+                        onOpenSupportedSites = { showSitesSheet = true },
                         onClearLibrary = {
                             DownloadRepository.clearLibrary(context)
                             showMessage("Library cleared")
@@ -778,6 +771,20 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
 
         if (showReportSheet) {
             ReportProblemSheet(onDismiss = { showReportSheet = false })
+        }
+
+        if (showSearchSettings) {
+            SearchEnginesSheet(onDismiss = { showSearchSettings = false })
+        }
+
+        if (showSitesSheet) {
+            SupportedSitesSheet(
+                onDismiss = { showSitesSheet = false },
+                onPasteLink = {
+                    showSitesSheet = false
+                    showPasteSheet = true
+                }
+            )
         }
 
         // Previous-session crash: popup with a copyable/shareable report.

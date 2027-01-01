@@ -47,7 +47,8 @@ import androidx.compose.ui.unit.sp
 /**
  * YouTube-style Home: sticky search bar + platform chips + category chips,
  * full-width video rows, and real multi-platform shelves. Nothing here is
- * placeholder content — every card comes from NewPipeExtractor or yt-dlp.
+ * placeholder content — every card comes from NewPipeExtractor, yt-dlp or
+ * the selected open-source search engine.
  */
 @Composable
 fun HomeScreen(
@@ -61,6 +62,7 @@ fun HomeScreen(
     feedLoading: Boolean,
     feedError: String?,
     onRetryFeed: () -> Unit,
+    onRetryOtherFeed: () -> Unit,
     onCopyFeedError: () -> Unit,
     onPlatformSelect: (Platform) -> Unit,
     onCategorySelect: (String) -> Unit,
@@ -190,15 +192,19 @@ fun HomeScreen(
                 }
             } else if (!isYouTubeFeed) {
                 // Non-YouTube platform chip: show real cards when this
-                // platform has a public feed (Bilibili), plus a paste-link CTA.
-                if (platform == Platform.BILIBILI) {
-                    item { SectionHeader("Popular on Bilibili") }
+                // platform has a public feed, plus a paste-link CTA for
+                // every other yt-dlp-supported site.
+                val hasPublicFeed = platform == Platform.BILIBILI ||
+                    platform == Platform.SOUNDCLOUD || platform == Platform.NICONICO ||
+                    platform == Platform.DAILYMOTION
+                if (hasPublicFeed) {
+                    item { SectionHeader("Videos on ${platform.label}") }
                     if (otherFeedLoading && otherFeedCards.isEmpty()) {
-                        item { LoadingRow("Loading Bilibili videos…") }
+                        item { LoadingRow("Loading ${platform.label} videos…") }
                     }
                     itemsIndexed(
                         items = otherFeedCards,
-                        key = { _, card -> "bili|${card.url ?: ""}|${card.title}" }
+                        key = { _, card -> "platform|${card.url ?: ""}|${card.title}" }
                     ) { _, card ->
                         YouTubeVideoRow(
                             card = card,
@@ -210,10 +216,10 @@ fun HomeScreen(
                     if (otherFeedError != null && otherFeedCards.isEmpty()) {
                         item {
                             FeedMessage(
-                                title = "Couldn't load Bilibili feed",
+                                title = "Couldn't load ${platform.label} feed",
                                 message = otherFeedError ?: "",
                                 actionLabel = "Retry",
-                                onAction = onRetryFeed,
+                                onAction = onRetryOtherFeed,
                                 onCopyError = onCopyFeedError
                             )
                         }
@@ -298,9 +304,9 @@ fun HomeScreen(
                     if (showBilibiliShelf) {
                         item {
                             Column {
-                                SectionHeader("Popular on Bilibili")
+                                SectionHeader("More platforms")
                                 if (otherFeedLoading && otherFeedCards.isEmpty()) {
-                                    LoadingRow("Loading Bilibili…")
+                                    LoadingRow("Loading Bilibili and SoundCloud…")
                                 } else {
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -542,6 +548,20 @@ private fun PlatformShelfCard(
                 contentDescription = card.title,
                 modifier = Modifier.fillMaxSize()
             )
+            if (card.platform.isNotBlank() &&
+                !card.platform.equals("YouTube", ignoreCase = true)
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(card.platform, color = Color.White, fontSize = 9.5.sp)
+                }
+            }
             if (card.isLive) {
                 Box(
                     Modifier
@@ -683,5 +703,10 @@ private fun platformForLabel(label: String): Platform = when {
     label.equals("Instagram", ignoreCase = true) -> Platform.INSTAGRAM
     label.equals("TikTok", ignoreCase = true) -> Platform.TIKTOK
     label.equals("Twitter", ignoreCase = true) || label.equals("X", ignoreCase = true) -> Platform.TWITTER
-    else -> Platform.YOUTUBE
+    label.equals("SoundCloud", ignoreCase = true) -> Platform.SOUNDCLOUD
+    label.equals("Vimeo", ignoreCase = true) -> Platform.VIMEO
+    label.equals("Dailymotion", ignoreCase = true) -> Platform.DAILYMOTION
+    label.equals("Twitch", ignoreCase = true) -> Platform.TWITCH
+    label.equals("Niconico", ignoreCase = true) -> Platform.NICONICO
+    else -> Platform.MORE
 }
