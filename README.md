@@ -3,9 +3,11 @@
 ![Reference design](download.png)
 
 `download.png` ডিজাইন অনুযায়ী বানানো একটি Android ডাউনলোডার অ্যাপ। সাদা
-ব্যাকগ্রাউন্ড, উপরে সার্চ বার, YouTube / Bilibili / Facebook / Instagram /
-TikTok / Twitter প্ল্যাটফর্ম চিপস, Trending Now গ্রিড, বড় লাল ডাউনলোড বাটন এবং
-Library / Me tabs রয়েছে।
+ব্যাকগ্রাউন্ড, উপরে সার্চ বার, All / YouTube / Bilibili / Facebook / Instagram /
+TikTok / X / SoundCloud / Vimeo / Dailymotion / Twitch / Niconico প্ল্যাটফর্ম
+চিপস এবং **All sites** তালিকা রয়েছে। yt-dlp-এর ভেতরের সব supported
+site/extractor নাম অ্যাপে দেখানো যায়; বড় লাল ডাউনলোড বাটন এবং Library / Me
+tabsও রয়েছে।
 
 APK **GitHub Actions**-এ বিল্ড হয়; কোড push করলেই অটোমেটিক বিল্ড শুরু হয়।
 
@@ -46,7 +48,17 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 - **Home** — YouTube-স্টাইল হোম: স্টিকি সার্চ বার, All / প্ল্যাটফর্ম চিপস,
   For you / Music / Gaming / LIVE ক্যাটাগরি, বড় 16:9 ভিডিও কার্ড এবং
   NewPipe + yt-dlp থেকে আসা real মাল্টি-প্ল্যাটফর্ম ফিড (YouTube trending,
-  Bilibili popular, মাল্টি-প্ল্যাটফর্ম সার্চ)। কোনো ডেমি/ফেক কার্ড নেই।
+  Bilibili popular, SoundCloud, Niconico/Dailymotion search ও মাল্টি-প্ল্যাটফর্ম
+  সার্চ)। কোনো ডেমি/ফেক কার্ড নেই।
+- **All download sites** — **All sites** চিপ বা **Me → All download sites
+  (yt-dlp list)** থেকে bundled yt-dlp-এর actual extractor তালিকা searchable
+  লিস্টে দেখি (pinned release-এ ১,৭০০+ নাম)। যেকোনো supported post link paste
+  করে play/download করা যায়; login/region restriction থাকলে আসল error দেখায়।
+- **Open-source search engines** — **Me → Search engines** থেকে Auto (all
+  engines), NewPipeExtractor, NewPipe multi-service, yt-dlp search, Invidious,
+  Piped ও SearXNG বেছে নেওয়া যায়। Automatic fallback চালু থাকলে একটি engine
+  ব্যর্থ/খালি হলে পরের engine চেষ্টা হয়; result-এর engine label থাকে। Public
+  Invidious/Piped/SearXNG instance উপলব্ধ না বা অস্থিতিশীল হতে পারে।
 - **দ্রুত ডাউনলোড ও একসাথে একাধিক ফাইল** — একসাথে ১–৪টি ফাইল (ডিফল্ট ৩)
   ডাউনলোড হয়; প্রতিটি ফাইলে সার্ভার সমর্থন করলে ১–৬টি平行的 HTTP range
   connection (ডিফল্ট ৪) ব্যবহার হয়, merging-এ ভিডিও ও অডিও একসাথে ডাউনলোড
@@ -55,14 +67,16 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 - **YouTube লাইভ ভিডিও / অডিও** — লাইভ HLS/DASH ম্যানিফেস্ট (NewPipe-এর
   HLS URL অথবা yt-dlp fallback) সরাসরি Media3 ExoPlayer-এ প্লে হয়;
   LIVE ব্যাজ, Go live বাটন এবং লাইভ অডিও-মোডসহ।
-- **YouTube search** — keyword search **NewPipeExtractor** দিয়ে (web API
-  fallback নেই). YouTube লিংক resolve-এ NewPipe আগে চেষ্টা করে; কোনো stream
-  না পেলে bundled **yt-dlp** fallback ব্যবহার হয় এবং detail sheet-এ
-  কোন engine দিয়ে options এসেছে তা লেখা থাকে.
-- **অন্যান্য প্ল্যাটফর্ম** — Bilibili / Facebook / Instagram / TikTok / X / অন্য
-  yt-dlp-supported site-এর লিংক paste করুন; extraction **yt-dlp (Python)** দিয়ে,
-  Chaquopy-তে অ্যাপের ভেতরেই চলে. YouTube-এর পাশাপাশি Bilibili-র জন্যও আলাদা
-  platform chip আছে.
+- **Search** — keyword search **Me → Search engines** থেকে chosen open-source
+  engine দিয়ে হয়। NewPipe-এর continuation pager থাকলে scroll করলে next page
+  লোড হয়; Auto/fallback-এ NewPipe, yt-dlp, Invidious, Piped, SearXNG পর্যায়ক্রমে
+  চেষ্টা হয়। YouTube লিংক resolve-এ NewPipe আগে চেষ্টা করে; কোনো stream না পেলে
+  bundled **yt-dlp** fallback ব্যবহার হয় এবং detail sheet-এ engine label থাকে.
+- **অন্যান্য প্ল্যাটফর্ম** — Bilibili / Facebook / Instagram / TikTok / X /
+  SoundCloud / Vimeo / Dailymotion / Twitch / Niconico ও অন্য yt-dlp-supported
+  site-এর লিংক paste করুন; extraction **yt-dlp (Python)** দিয়ে, Chaquopy-তে
+  অ্যাপের ভেতরেই চলে. SoundCloud/PeerTube/MediaCCC/Bandcamp-এ NewPipe service-ও
+  চেষ্টা হয়. YouTube-এর পাশাপাশি আলাদা platform chip আছে.
 - **Share to StreamDock** — অন্য অ্যাপ থেকে লিংক share করলেই download option
   খুলবে.
 - **একটি native audio/video player** — পুরনো embedded WebView player সরিয়ে
@@ -95,28 +109,49 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 | কাজ | Engine |
 |---|---|
 | YouTube link extraction, keyword search ও trending | [**NewPipeExtractor**](https://github.com/TeamNewPipe/NewPipeExtractor) v0.27.1 — NewPipe অ্যাপের নিজস্ব open-source core (GPL-3.0). Stream না পেলে bundled yt-dlp fallback (detail sheet-এ label-সহ) |
-| অন্যান্য platform (yt-dlp supported site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) 2026.12.12 (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython |
+| অন্যান্য platform (yt-dlp supported site) | [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) 2026.12.12 (Python) — Chaquopy দিয়ে অ্যাপের ভেতরেই চলা CPython; bundled extractor তালিকা অ্যাপে searchable |
+| SoundCloud / PeerTube / MediaCCC / Bandcamp | NewPipe multi-service extractor, প্রয়োজনে yt-dlp fallback |
 | File download ও progress | Kotlin + OkHttp; separate audio/video tracks ফোনেই MediaMuxer দিয়ে merge |
+
+### Search engines (open source)
+
+| Engine | ব্যবহার |
+|---|---|
+| **Auto (all engines)** | selected engine/fallback order-এ সব available engine চেষ্টা করে |
+| **NewPipeExtractor** | bundled YouTube search + continuation pages |
+| **NewPipe multi-service** | bundled YouTube, SoundCloud, PeerTube, MediaCCC, Bandcamp search |
+| **yt-dlp search** | bundled `ytsearch`, `bilisearch`, `scsearch`, `nicosearch` ও Dailymotion search URL |
+| **Invidious** | public open-source Invidious API instances |
+| **Piped** | public open-source Piped API instances |
+| **SearXNG** | public open-source SearXNG metasearch JSON results |
+
+Public instance-গুলো third-party server; সেগুলো offline নয় এবং availability
+third-party-দের ওপর নির্ভর করে. StreamDock নিজে কোনো search query automatically
+send করে না—শুধু user যে engine/select করে search করলেই সেই engine-এর public
+instance-কে request যায়.
 
 ### জানা সীমাবদ্ধতা
 
 - Private বা login-walled post (বিশেষ করে Instagram/Facebook) public
   extractor-ই আনতে পারে না; browser থেকে সরাসরি media link বা login-cookies
   লাগতে পারে.
-- YouTube search/trending NewPipeExtractor-এর ওপর নির্ভরশীল; YouTube বা
-  NewPipe request blocked হলে অ্যাপে error দেখাবে এবং **Copy error report**
-  দিয়ে report copied যাবে. লিংক extraction-এ NewPipe ব্যর্থ হলে yt-dlp
-  fallback চেষ্টা করে; দুটোই ব্যর্থ হলে আসল দুটো কারণসহ error দেখায়.
+- YouTube search/trending-এ NewPipeExtractor-first + real search/yt-dlp
+  fallback আছে; সব engine blocked হলে অ্যাপে error দেখাবে এবং **Copy error
+  report** দিয়ে report copied যাবে. লিংক extraction-এ NewPipe ব্যর্থ হলে
+  yt-dlp fallback চেষ্টা করে; দুটোই ব্যর্থ হলে আসল কারণসহ error দেখায়.
+  Public Invidious/Piped/SearXNG instance down/block হলে Auto next engine
+  চেষ্টা করে; instance availability garanti নেই.
 - YouTube-এর Trending কিওস্ক/ট্যাব ("Now"/"Videos") বন্ধ করে দেওয়ায় NewPipeExtractor
   v0.27.1-এর trending কiosk ব্যর্থ হতে পারে; সেক্ষেত্রে Home/Trending স্বয়ংক্রিয়ভাবে
   NewPipe keyword search (`trending`, `popular videos`, …), তারপর প্রয়োজনে yt-dlp
   flat `ytsearch` থেকে **আসল ভিডিও** লোড করে — ফলে হোম খালি থাকে না।
 - Home ও Trending স্ক্রিনের cards সব real source থেকে আসে (NewPipeExtractor,
-  Bilibili public popular API, yt-dlp flat extraction); fixed demo content নেই.
-  Facebook / Instagram / TikTok / X-এর মতো প্ল্যাটফর্মে anonymous keyword
-  search বা public feed না থাকলে সেখানে "Paste a link" panel দেখায় — ওই
-  প্ল্যাটফর্মগুলোর লিংক pasted করেই ডাউনলোড/প্লে হয়. Bilibili-এ popular
-  feed এবং keyword search দুটোই কাজ করে.
+  Bilibili public popular API, yt-dlp flat extraction, select করা open-source
+  search engine); fixed demo content নেই. Facebook / Instagram / TikTok / X-এর
+  মতো প্ল্যাটফর্মে reliable anonymous public feed না থাকলে সেখানে "Paste a
+  link" panel দেখায় — ওই প্ল্যাটফর্মগুলোর লিংক pasted করেই ডাউনলোড/প্লে হয়.
+  Bilibili/SoundCloud/Niconico/Dailymotion-এ search/feed support engine ও
+  site-এর availability-র ওপর নির্ভর করে.
 - CI-তে একটা non-blocking **extractor smoke test** আছে
   (`ExtractorSmokeTest`, bug-report-এর ঠিক ওই ভিডিওর ওপর live check);
   YouTube extractor ভাঙলে Actions log-এ সবার আগে ধরা পড়বে
@@ -168,8 +203,10 @@ app/src/main/java/com/streamdock/app/
 ├── LibraryMe.kt         # Library ও Me (engines, help, settings) screens
 ├── Icons.kt             # Canvas দিয়ে হাতে আঁকা icons ও brand marks
 ├── Theme.kt / Models.kt # Design colours ও shared models
-├── Engines.kt           # NewPipeExtractor (YouTube first), yt-dlp engine
-│                        # (fallback + other platforms), platform routing
+├── Engines.kt           # NewPipeExtractor multi-service + yt-dlp engine,
+│                        # platform routing, real feeds & all-site bridge
+├── SearchEngines.kt     # Search engine selection, Auto fallback & web parsers
+├── EngineSettings.kt    # Search settings + searchable All sites dialog
 ├── DownloadEngine.kt    # Foreground service, MediaStore saver, FileProvider,
 │                        # and audio+video muxer
 └── StreamDockApp.kt     # Engine warm-up + library restore
@@ -183,4 +220,7 @@ app/src/main/python/streamdock.py # Chaquopy/yt-dlp bridge (fallback + non-YouTu
 StreamDock free & open source.
 Video extraction: NewPipeExtractor v0.27.1 (GPL-3.0) · yt-dlp
 2026.12.12 (Python, Unlicense) via Chaquopy (MIT) · Kotlin/Android components
-(Apache-2.0). অনুগ্রহ করে শুধু নিজের বা free-to-share কনটেন্ট ডাউনলোড করুন.
+(Apache-2.0). Search/front-end projects: NewPipeExtractor, yt-dlp, Invidious,
+Piped ও SearXNG (তাদের respective open-source licenses)। Public instances
+third-party-দের পরিচালিত. অনুগ্রহ করে শুধু নিজের বা free-to-share কনটেন্ট
+ডাউনলোড করুন.

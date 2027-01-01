@@ -256,6 +256,8 @@ private fun LibraryRow(
 @Composable
 fun MeScreen(
     onReportProblem: () -> Unit,
+    onOpenSearchSettings: () -> Unit,
+    onOpenSupportedSites: () -> Unit,
     onClearLibrary: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
@@ -374,6 +376,23 @@ fun MeScreen(
                     )
                 }
             }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        MeCard("Search & all platforms") {
+            AboutRow("Search engines") { onOpenSearchSettings() }
+            DividerLine()
+            AboutRow("All download sites (yt-dlp list)") { onOpenSupportedSites() }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Search with NewPipeExtractor, yt-dlp, Invidious, Piped or SearXNG. " +
+                    "The All sites list contains every extractor bundled in this app; " +
+                    "paste any supported post link to download it.",
+                color = SDColors.GrayText,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -533,6 +552,12 @@ fun MeScreen(
             AboutRow("NewPipeExtractor (GPL-3.0)") { onOpenUrl("https://github.com/TeamNewPipe/NewPipeExtractor") }
             DividerLine()
             AboutRow("yt-dlp (Python)") { onOpenUrl("https://github.com/yt-dlp/yt-dlp") }
+            DividerLine()
+            AboutRow("Invidious") { onOpenUrl("https://github.com/iv-org/invidious") }
+            DividerLine()
+            AboutRow("Piped") { onOpenUrl("https://github.com/TeamPiped/Piped") }
+            DividerLine()
+            AboutRow("SearXNG") { onOpenUrl("https://github.com/searxng/searxng") }
             DividerLine()
             AboutRow("Chaquopy (MIT)") { onOpenUrl("https://github.com/chaquo/chaquopy") }
             Spacer(Modifier.height(10.dp))

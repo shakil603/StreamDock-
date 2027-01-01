@@ -7,11 +7,17 @@ import java.util.UUID
 enum class Platform(val label: String, val homeUrl: String) {
     ALL("All", ""),
     YOUTUBE("YouTube", "https://www.youtube.com"),
+    BILIBILI("Bilibili", "https://www.bilibili.com"),
     FACEBOOK("Facebook", "https://www.facebook.com"),
     INSTAGRAM("Instagram", "https://www.instagram.com"),
     TIKTOK("TikTok", "https://www.tiktok.com"),
-    TWITTER("Twitter", "https://twitter.com"),
-    BILIBILI("Bilibili", "https://www.bilibili.com")
+    TWITTER("X", "https://x.com"),
+    SOUNDCLOUD("SoundCloud", "https://soundcloud.com"),
+    VIMEO("Vimeo", "https://vimeo.com"),
+    DAILYMOTION("Dailymotion", "https://www.dailymotion.com"),
+    TWITCH("Twitch", "https://www.twitch.tv"),
+    NICONICO("Niconico", "https://www.nicovideo.jp"),
+    MORE("All sites", "")
 }
 
 /** Bottom navigation tabs. The centre button is an action, not a tab. */
@@ -23,8 +29,8 @@ enum class Tab(val label: String) {
 }
 
 /**
- * One real YouTube video card from NewPipeExtractor search or trending.
- * Nothing on screen is placeholder/demo data.
+ * One real video card from NewPipeExtractor, yt-dlp or a selected
+ * open-source search engine. Nothing on screen is placeholder/demo data.
  */
 data class VideoCard(
     val title: String,
@@ -38,7 +44,9 @@ data class VideoCard(
     /** Source platform shown on multi-platform Home and search cards. */
     val platform: String = "YouTube",
     /** True for live streams (shown with a red LIVE badge instead of duration). */
-    val isLive: Boolean = false
+    val isLive: Boolean = false,
+    /** Which open-source engine produced this card, shown honestly in search. */
+    val engine: String = ""
 )
 
 enum class OptionKind {

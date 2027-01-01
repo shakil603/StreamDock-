@@ -260,6 +260,21 @@ def platform_feed(source, limit=16):
         return _error(_tail(logger, "{}: {}".format(type(exc).__name__, exc)))
 
 
+def supported_sites():
+    """Return the actual list of site/extractor names bundled in yt-dlp
+    (1000+ platforms), so the Android app can show every supported site."""
+    try:
+        from yt_dlp.extractor import gen_extractor_classes
+        names = set()
+        for cls in gen_extractor_classes():
+            name = getattr(cls, "IE_NAME", None)
+            if name and isinstance(name, str):
+                names.add(name)
+        return _json({"sites": sorted(names)})
+    except Exception as exc:
+        return _error("{}: {}".format(type(exc).__name__, exc))
+
+
 def engine_version():
     """Return bundled engine versions for the diagnostics report."""
     try:
