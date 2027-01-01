@@ -1213,7 +1213,7 @@ private fun TrendingScreen(
         Spacer(Modifier.height(14.dp))
         Text("Trending", color = SDColors.Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
-        Text("Most viewed right now", color = SDColors.GrayText, fontSize = 13.sp)
+        Text("Popular videos right now", color = SDColors.GrayText, fontSize = 13.sp)
         Spacer(Modifier.height(18.dp))
 
         when {
