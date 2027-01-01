@@ -797,47 +797,87 @@ object NewPipeYouTubeEngine {
         }
 
     /**
-     * One long, lazily-paged video list (search results or a trending
-     * kiosk). The UI asks for pages one at a time as the user scrolls, so
-     * Home/Search/Trending show a genuinely long list instead of a single
-     * short page. Pages are de-duplicated by watch URL (YouTube loves to
-     * repeat items across continuation pages). Calls are serialised with
-     * a mutex because a ListExtractor is not thread-safe.
+     * One long, lazily-paged video list (search results, a trending kiosk,
+     * or a fallback list from another extractor). The UI asks for pages one
+     * at a time as the user scrolls. Calls are serialised with a mutex
+     * because a ListExtractor is not thread-safe.
      */
-    class Pager internal constructor(
-        private val extractor: ListExtractor<InfoItem>,
-        firstPage: ListExtractor.InfoItemsPage<InfoItem>
-    ) {
+    class Pager private constructor() {
         private val mutex = kotlinx.coroutines.sync.Mutex()
-        private var pendingPage: ListExtractor.InfoItemsPage<InfoItem>? = firstPage
-        private var nextToken: org.schabi.newpipe.extractor.Page? = firstPage.nextPage
-        private val seenUrls = mutableSetOf<String>()
+        private lateinit var loader: suspend () -> List<VideoCard>
 
-        /** True while YouTube says another continuation page exists. */
-        var hasMore: Boolean = firstPage.hasNextPage()
+        /** True while another page can be loaded. */
+        var hasMore: Boolean = false
             private set
 
         /** Cards of the next page (empty when the list is exhausted). */
         suspend fun loadNext(): List<VideoCard> = mutex.withLock {
-            withContext(Dispatchers.IO) {
-                val page = pendingPage ?: run {
-                    val token = nextToken ?: return@withContext emptyList()
-                    try {
-                        extractor.getPage(token)
-                    } catch (t: Throwable) {
-                        // A failed continuation just ends the list; the
-                        // cards already on screen stay untouched.
-                        DiagnosticLog.error("newpipe paginate", t)
-                        hasMore = false
-                        return@withContext emptyList()
+            withContext(Dispatchers.IO) { loader() }
+        }
+
+        companion object {
+            /** Extractor-backed pager with real YouTube continuation pages. */
+            fun fromExtractor(
+                extractor: ListExtractor<InfoItem>,
+                firstPage: ListExtractor.InfoItemsPage<InfoItem>
+            ): Pager = Pager().apply {
+                var pendingPage: ListExtractor.InfoItemsPage<InfoItem>? = firstPage
+                var nextToken: org.schabi.newpipe.extractor.Page? = firstPage.nextPage
+                val seenUrls = mutableSetOf<String>()
+                hasMore = firstPage.hasNextPage()
+                loader = {
+                    val page: ListExtractor.InfoItemsPage<InfoItem>? = pendingPage ?: let {
+                        val token = nextToken
+                        if (token == null) {
+                            hasMore = false
+                            null
+                        } else {
+                            try {
+                                extractor.getPage(token)
+                            } catch (t: Throwable) {
+                                // A failed continuation just ends the list;
+                                // the cards already on screen stay untouched.
+                                DiagnosticLog.error("newpipe paginate", t)
+                                hasMore = false
+                                null
+                            }
+                        }
+                    }
+                    if (page == null) {
+                        emptyList()
+                    } else {
+                        pendingPage = null
+                        hasMore = page.hasNextPage()
+                        nextToken = if (hasMore) page.nextPage else null
+                        toCards(page.items).filter { card ->
+                            val key = card.url ?: card.title
+                            seenUrls.add(key)
+                        }
                     }
                 }
-                pendingPage = null
-                hasMore = page.hasNextPage()
-                nextToken = if (hasMore) page.nextPage else null
-                toCards(page.items).filter { card ->
-                    val key = card.url ?: card.title
-                    seenUrls.add(key)
+            }
+
+            /** Static first page, optionally followed by another pager. */
+            fun fromCards(
+                cards: List<VideoCard>,
+                hasMore: Boolean = false,
+                nextLoader: (suspend () -> List<VideoCard>)? = null
+            ): Pager = Pager().apply {
+                var firstDelivered = false
+                this.hasMore = hasMore || nextLoader != null
+                loader = {
+                    if (!firstDelivered) {
+                        firstDelivered = true
+                        this.hasMore = hasMore || nextLoader != null
+                        cards
+                    } else if (nextLoader != null) {
+                        val more = nextLoader()
+                        this.hasMore = more.isNotEmpty() && hasMore
+                        more
+                    } else {
+                        this.hasMore = false
+                        emptyList()
+                    }
                 }
             }
         }
@@ -852,7 +892,7 @@ object NewPipeYouTubeEngine {
                 extractor.fetchPage()
                 val first = extractor.initialPage
                     ?: throw IOException("YouTube search returned no page")
-                Pager(extractor, first)
+                Pager.fromExtractor(extractor, first)
             } catch (t: Throwable) {
                 // Throwable, not just Exception: a missing/broken class in
                 // the JS engine (LinkageError etc.) must become a normal
@@ -884,7 +924,7 @@ object NewPipeYouTubeEngine {
             val extractor = ServiceList.YouTube.kioskList.getExtractorById(id, null)
             extractor.fetchPage()
             val first = extractor.initialPage ?: throw IOException("Kiosk $id returned no page")
-            Pager(extractor, first)
+            Pager.fromExtractor(extractor, first)
         }
 
     /**
@@ -924,14 +964,60 @@ object NewPipeYouTubeEngine {
                     // A kiosk whose first page has no playable videos is
                     // useless as a feed; try the next candidate instead.
                     if (toCards(first.items).isEmpty() && !first.hasNextPage()) continue
-                    return@withContext Pager(extractor, first)
+                    return@withContext Pager.fromExtractor(extractor, first)
                 } catch (t: Throwable) {
                     DiagnosticLog.error("newpipe trending ($id)", t)
                     lastError = t
                 }
             }
+
+            // YouTube removed the "Now" / "Videos" trending tabs that
+            // NewPipeExtractor 0.27's kiosks parse ("Could not get 'Now' or
+            // 'Videos' trending tab"). Those kiosks can fail on every id even
+            // when normal YouTube link resolution and search work fine.
+            // Fall back to real NewPipe search results so Home is never blank.
+            for (query in listOf("trending", "popular videos", "new videos")) {
+                try {
+                    val fallback = searchPager(context, query)
+                    val cards = fallback.loadNext()
+                    if (cards.isNotEmpty()) {
+                        DiagnosticLog.log(
+                            "newpipe trending fallback",
+                            "Search '$query' returned ${cards.size} real cards"
+                        )
+                        return@withContext Pager.fromCards(
+                            cards = cards,
+                            hasMore = fallback.hasMore,
+                            nextLoader = { fallback.loadNext() }
+                        )
+                    }
+                } catch (t: Throwable) {
+                    DiagnosticLog.error("newpipe trending search fallback ($query)", t)
+                    lastError = t
+                }
+            }
+
+            // Last resort: yt-dlp's flat YouTube search through Chaquopy.
+            try {
+                val cards = YtDlpEngine.platformFeed(context, "ytsearch16:trending", 16, "YouTube")
+                if (cards.isNotEmpty()) {
+                    DiagnosticLog.log(
+                        "newpipe trending fallback",
+                        "yt-dlp ytsearch returned ${cards.size} real cards"
+                    )
+                    return@withContext Pager.fromCards(cards)
+                }
+            } catch (t: Throwable) {
+                DiagnosticLog.error("newpipe trending yt-dlp fallback", t)
+                lastError = t
+            }
+
             lastError?.let { DiagnosticLog.error("newpipe trending", it) }
-            throw IOException("NewPipe trending kiosks returned nothing", lastError)
+            throw IOException(
+                "YouTube's trending tab is unavailable and the search fallback also failed. " +
+                    "Check your connection and tap Retry.",
+                lastError
+            )
         }
 
     /** Metadata that stays available even when no stream could be extracted. */

@@ -107,6 +107,10 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
   NewPipe request blocked হলে অ্যাপে error দেখাবে এবং **Copy error report**
   দিয়ে report copied যাবে. লিংক extraction-এ NewPipe ব্যর্থ হলে yt-dlp
   fallback চেষ্টা করে; দুটোই ব্যর্থ হলে আসল দুটো কারণসহ error দেখায়.
+- YouTube-এর Trending কিওস্ক/ট্যাব ("Now"/"Videos") বন্ধ করে দেওয়ায় NewPipeExtractor
+  v0.27.1-এর trending কiosk ব্যর্থ হতে পারে; সেক্ষেত্রে Home/Trending স্বয়ংক্রিয়ভাবে
+  NewPipe keyword search (`trending`, `popular videos`, …), তারপর প্রয়োজনে yt-dlp
+  flat `ytsearch` থেকে **আসল ভিডিও** লোড করে — ফলে হোম খালি থাকে না।
 - Home ও Trending স্ক্রিনের cards সব real source থেকে আসে (NewPipeExtractor,
   Bilibili public popular API, yt-dlp flat extraction); fixed demo content নেই.
   Facebook / Instagram / TikTok / X-এর মতো প্ল্যাটফর্মে anonymous keyword

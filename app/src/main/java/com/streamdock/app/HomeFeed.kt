@@ -270,7 +270,7 @@ fun HomeScreen(
                                 "music" -> "Music"
                                 "gaming" -> "Gaming"
                                 "live" -> "Live on YouTube"
-                                else -> "Trending Now"
+                                else -> "Recommended for you"
                             },
                             actionLabel = "See all",
                             onAction = onSeeAll
