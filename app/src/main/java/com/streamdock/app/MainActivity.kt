@@ -781,7 +781,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         }
 
         if (showBrowser) {
-            BrowserDialog(onDismiss = { showBrowser = false })
+            BrowserDialog(onDismiss = { showBrowser = false }, context = context)
         }
 
         if (showSitesSheet) {

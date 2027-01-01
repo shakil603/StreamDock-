@@ -13,6 +13,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,7 +39,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,15 +46,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import java.net.URLEncoder
 
 /**
@@ -157,23 +154,26 @@ object BrowserSettings {
 
 private data class BrowserLoadRequest(val url: String, val nonce: Long)
 
-/** Full-screen in-app browser; no external browser is required for searching. */
+/**
+ * Full-screen in-app browser overlay. It is deliberately rendered in the
+ * activity's Compose hierarchy instead of a separate Dialog window: WebView
+ * can be blank in a dialog window on some Android versions.
+ */
 @Composable
-fun BrowserDialog(onDismiss: () -> Unit) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+fun BrowserDialog(onDismiss: () -> Unit, context: Context) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .clickable { }
     ) {
-        Box(Modifier.fillMaxSize().background(Color.White)) {
-            BrowserScreen(onDismiss = onDismiss)
-        }
+        BrowserScreen(onDismiss = onDismiss, context = context)
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserScreen(onDismiss: () -> Unit) {
-    val context = LocalContext.current
+fun BrowserScreen(onDismiss: () -> Unit, context: Context) {
     var selectedEngine by remember { mutableStateOf(BrowserSettings.current()) }
     var engineMenu by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf(selectedEngine.homeUrl) }
@@ -319,8 +319,10 @@ fun BrowserScreen(onDismiss: () -> Unit) {
 
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            factory = { ctx ->
-                WebView(ctx).apply {
+            factory = {
+                // Use the activity context, not the dialog's context. A WebView
+                // created with a dialog context can remain blank on some devices.
+                WebView(context).apply {
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -351,12 +353,12 @@ fun BrowserScreen(onDismiss: () -> Unit) {
                     pageError = null
                     view.loadUrl(loadRequest.url)
                 }
-            }
+            },
+            // AndroidView releases this exact view. Do not destroy a WebView
+            // from a state-reading cleanup: when the reference changes, that
+            // can destroy the newly-created view and leave a white screen.
+            onRelease = { view -> view.destroy() }
         )
-    }
-
-    DisposableEffect(webView) {
-        onDispose { webView?.destroy() }
     }
 }
 
