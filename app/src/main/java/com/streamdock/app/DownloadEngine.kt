@@ -776,7 +776,7 @@ class DownloadService : Service() {
                 DiagnosticLog.error("parallel range download fallback", t)
             }
         }
-        return downloadSequential(url, referer, dest, total, control, onProgress)
+        return downloadSequential(url, referer, total, dest, control, onProgress)
     }
 
     /** Returns (total bytes, server supports byte ranges), or null when unknown. */
