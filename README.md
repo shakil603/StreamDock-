@@ -72,6 +72,15 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
   লোড হয়; Auto/fallback-এ NewPipe, yt-dlp, Invidious, Piped, SearXNG পর্যায়ক্রমে
   চেষ্টা হয়। YouTube লিংক resolve-এ NewPipe আগে চেষ্টা করে; কোনো stream না পেলে
   bundled **yt-dlp** fallback ব্যবহার হয় এবং detail sheet-এ engine label থাকে.
+- **In-app browser** — Home-এর **Browse** button বা **Me → In-app browser** থেকে
+  অ্যাপের ভেতরেই web browsing/search করা যায়। Address/search field, back,
+  forward, reload ও external-open বাটন আছে। Google, Microsoft Bing,
+  DuckDuckGo, Brave, Yahoo, Yandex, Ecosia, Startpage, Mojeek, Qwant, Baidu,
+  NAVER, Marginalia, 4get এবং একাধিক SearXNG instance থেকে engine বেছে নেওয়া
+  যায়। Google/Bing commercial service; open-source project আলাদা label-এ দেখায়.
+- **আসল প্ল্যাটফর্ম আইকন** — YouTube, Bilibili, Facebook, Instagram, TikTok, X,
+  SoundCloud, Vimeo, Dailymotion, Twitch ও Niconico-এর chip/card-এ letter-এর
+  বদলে real vector brand glyph ব্যবহার হয়েছে (Simple Icons, CC0).
 - **অন্যান্য প্ল্যাটফর্ম** — Bilibili / Facebook / Instagram / TikTok / X /
   SoundCloud / Vimeo / Dailymotion / Twitch / Niconico ও অন্য yt-dlp-supported
   site-এর লিংক paste করুন; extraction **yt-dlp (Python)** দিয়ে, Chaquopy-তে
@@ -129,6 +138,19 @@ Public instance-গুলো third-party server; সেগুলো offline ন�
 third-party-দের ওপর নির্ভর করে. StreamDock নিজে কোনো search query automatically
 send করে না—শুধু user যে engine/select করে search করলেই সেই engine-এর public
 instance-কে request যায়.
+
+### Browser search engines
+
+Browser-এর engine selector-এ commercial public services এবং open-source
+projects দুটোই আছে; **open-source label শুধু search project-এর জন্য**, upstream
+result-site-এর license-এর জন্য নয়.
+
+| Open-source browser options | Commercial/public browser options |
+|---|---|
+| SearXNG (searx.be, bus-hit.me, searxng.site, inetol.net), 4get, Marginalia Search | Google, Microsoft Bing, DuckDuckGo, Brave Search, Yahoo, Yandex, Ecosia, Startpage, Mojeek, Qwant, Baidu, NAVER |
+
+Browser engine choice **Me → In-app browser** থেকে save থাকে. Public instance
+down/block/captcha দেখালে অন্য engine বেছে নিন বা external browser-এ open করুন.
 
 ### জানা সীমাবদ্ধতা
 
@@ -194,6 +216,7 @@ keyPassword=your-key-password
 app/src/main/java/com/streamdock/app/
 ├── MainActivity.kt      # Root / Trending / BottomBar + resolve/search flow
 ├── HomeFeed.kt          # YouTube-style Home, categories, multi-platform shelves
+├── Browser.kt           # In-app WebView browser + browser search engine catalogue
 ├── PlayerScreen.kt      # Custom audio/video UI, queue, track controls, PiP
 ├── Sheets.kt            # Quality options, paste-link, errors & copyable reports
 ├── Thumbs.kt            # Lightweight thumbnail loader (downsample + LruCache)
@@ -221,6 +244,7 @@ StreamDock free & open source.
 Video extraction: NewPipeExtractor v0.27.1 (GPL-3.0) · yt-dlp
 2026.12.12 (Python, Unlicense) via Chaquopy (MIT) · Kotlin/Android components
 (Apache-2.0). Search/front-end projects: NewPipeExtractor, yt-dlp, Invidious,
-Piped ও SearXNG (তাদের respective open-source licenses)। Public instances
-third-party-দের পরিচালিত. অনুগ্রহ করে শুধু নিজের বা free-to-share কনটেন্ট
-ডাউনলোড করুন.
+Piped, SearXNG, 4get ও Marginalia (তাদের respective open-source licenses)।
+Browser search-এ Google/Bing-সহ commercial services-ও option হিসেবে আছে; সেগুলো
+open-source নয়. Simple Icons brand glyphs CC0. Public instances third-party-দের
+পরিচালিত. অনুগ্রহ করে শুধু নিজের বা free-to-share কনটেন্ট ডাউনলোড করুন.

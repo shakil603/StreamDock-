@@ -8,10 +8,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -381,24 +377,29 @@ fun PlatformMark(platform: Platform, selected: Boolean, modifier: Modifier = Mod
                 tint = if (selected) Color.White else SDColors.BilibiliPink
             )
 
-            Platform.SOUNDCLOUD -> PlatformLetterMark(
-                "S", if (selected) Color.White else Color(0xFFFF5500), Modifier.fillMaxSize()
+            Platform.SOUNDCLOUD -> VectorPlatformMark(
+                R.drawable.logo_soundcloud, "SoundCloud",
+                if (selected) Color.White else Color(0xFFFF5500), Modifier.fillMaxSize()
             )
 
-            Platform.VIMEO -> PlatformLetterMark(
-                "V", if (selected) Color.White else Color(0xFF1AB7EA), Modifier.fillMaxSize()
+            Platform.VIMEO -> VectorPlatformMark(
+                R.drawable.logo_vimeo, "Vimeo",
+                if (selected) Color.White else Color(0xFF1AB7EA), Modifier.fillMaxSize()
             )
 
-            Platform.DAILYMOTION -> PlatformLetterMark(
-                "D", if (selected) Color.White else Color(0xFF0066DC), Modifier.fillMaxSize()
+            Platform.DAILYMOTION -> VectorPlatformMark(
+                R.drawable.logo_dailymotion, "Dailymotion",
+                if (selected) Color.White else Color(0xFF0066DC), Modifier.fillMaxSize()
             )
 
-            Platform.TWITCH -> PlatformLetterMark(
-                "T", if (selected) Color.White else Color(0xFF9146FF), Modifier.fillMaxSize()
+            Platform.TWITCH -> VectorPlatformMark(
+                R.drawable.logo_twitch, "Twitch",
+                if (selected) Color.White else Color(0xFF9146FF), Modifier.fillMaxSize()
             )
 
-            Platform.NICONICO -> PlatformLetterMark(
-                "N", if (selected) Color.White else Color(0xFFFF0080), Modifier.fillMaxSize()
+            Platform.NICONICO -> VectorPlatformMark(
+                R.drawable.logo_niconico, "Niconico",
+                if (selected) Color.White else Color(0xFFFF0080), Modifier.fillMaxSize()
             )
 
             Platform.MORE -> DownloadIcon(
@@ -411,11 +412,16 @@ fun PlatformMark(platform: Platform, selected: Boolean, modifier: Modifier = Mod
 }
 
 @Composable
-private fun PlatformLetterMark(letter: String, color: Color, modifier: Modifier) {
-    Box(
-        modifier.clip(CircleShape).background(color),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(letter, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
-    }
+private fun VectorPlatformMark(
+    icon: Int,
+    label: String,
+    tint: Color,
+    modifier: Modifier
+) {
+    Image(
+        painter = painterResource(icon),
+        contentDescription = label,
+        colorFilter = ColorFilter.tint(tint),
+        modifier = modifier
+    )
 }
