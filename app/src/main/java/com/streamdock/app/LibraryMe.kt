@@ -378,6 +378,72 @@ fun MeScreen(
 
         Spacer(Modifier.height(16.dp))
 
+        var maxFiles by remember { mutableStateOf(DownloadSettings.concurrentDownloads) }
+        var maxConnections by remember { mutableStateOf(DownloadSettings.connectionsPerFile) }
+        MeCard("Download speed") {
+            Text(
+                "Multiple files download at the same time, and each file uses parallel " +
+                    "range connections when the server allows it (faster on YouTube & CDNs).",
+                color = SDColors.GrayText,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Simultaneous files", color = SDColors.Ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1, 2, 3, 4).forEach { value ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (maxFiles == value) SDColors.BrandRed else SDColors.Divider)
+                            .clickable {
+                                DownloadSettings.setConcurrentDownloads(context, value)
+                                maxFiles = value
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "$value",
+                            color = if (maxFiles == value) Color.White else SDColors.Ink,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Connections per file", color = SDColors.Ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1, 2, 4, 6).forEach { value ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (maxConnections == value) SDColors.BrandRed else SDColors.Divider)
+                            .clickable {
+                                DownloadSettings.setConnectionsPerFile(context, value)
+                                maxConnections = value
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "$value",
+                            color = if (maxConnections == value) Color.White else SDColors.Ink,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
         MeCard("Help & diagnostics") {
             Text(
                 "Something not working? Describe the problem and copy a report with your app, Android and device details. Nothing is sent automatically.",

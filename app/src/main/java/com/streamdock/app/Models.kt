@@ -1,9 +1,11 @@
 package com.streamdock.app
 
 import java.util.Locale
+import java.util.UUID
 
 /** Platforms shown as chips under the search bar (same order as the design). */
 enum class Platform(val label: String, val homeUrl: String) {
+    ALL("All", ""),
     YOUTUBE("YouTube", "https://www.youtube.com"),
     FACEBOOK("Facebook", "https://www.facebook.com"),
     INSTAGRAM("Instagram", "https://www.instagram.com"),
@@ -32,7 +34,11 @@ data class VideoCard(
     val thumbUrl: String? = null,
     val url: String? = null,
     /** Numeric view count used for sorting the Trending tab. */
-    val viewCount: Long = 0L
+    val viewCount: Long = 0L,
+    /** Source platform shown on multi-platform Home and search cards. */
+    val platform: String = "YouTube",
+    /** True for live streams (shown with a red LIVE badge instead of duration). */
+    val isLive: Boolean = false
 )
 
 enum class OptionKind {
@@ -46,7 +52,10 @@ enum class OptionKind {
     AUDIO,
 
     /** Direct media file resolved by yt-dlp for a non-YouTube link. */
-    DIRECT
+    DIRECT,
+
+    /** Live HLS/DASH manifest (YouTube live video & audio): play only. */
+    LIVE
 }
 
 /** One downloadable quality/format inside the options sheet. */
@@ -58,7 +67,9 @@ data class DownloadOption(
     val mime: String,
     val kind: OptionKind,
     val videoUrl: String,
-    val audioUrl: String? = null
+    val audioUrl: String? = null,
+    /** Marks a live audio-only HLS/DASH track for audio-mode playback. */
+    val audioOnly: Boolean = false
 )
 
 /** Everything the options (detail) sheet needs after a link was resolved. */
@@ -85,7 +96,9 @@ data class ResolvedMedia(
      * ("NewPipeExtractor", "yt-dlp (Python)", or the combined fallback
      * label). Shown in the detail sheet so the source is never faked.
      */
-    val engineLabel: String = ""
+    val engineLabel: String = "",
+    /** True when the link is an active live stream (HLS/DASH play-only). */
+    val isLive: Boolean = false
 )
 
 /** Serializable job handed to [DownloadService]. */
@@ -98,7 +111,9 @@ data class DownloadRequestData(
     val mime: String,
     val thumbUrl: String,
     val platformLabel: String,
-    val referer: String? = null
+    val referer: String? = null,
+    /** Stable per-job id so several downloads can run/cancel independently. */
+    val id: String = UUID.randomUUID().toString()
 )
 
 /** One finished download shown in the Library tab. */
@@ -114,10 +129,11 @@ data class LibraryItem(
     val note: String = ""
 )
 
-enum class DlState { RUNNING, MERGING, DONE, FAILED, CANCELLED }
+enum class DlState { QUEUED, RUNNING, MERGING, DONE, FAILED, CANCELLED }
 
-/** Live state of the current (single, queued) download, observed by the UI. */
+/** Live state of one download job, observed by the UI (many can run at once). */
 data class ActiveDownload(
+    val id: String = "",
     val title: String,
     val state: DlState = DlState.RUNNING,
     /** 0f..1f, or -1f when the server did not send a total size. */

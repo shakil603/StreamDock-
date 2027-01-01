@@ -86,6 +86,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -205,7 +207,9 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     val focusManager = LocalFocusManager.current
 
     var tab by remember { mutableStateOf(Tab.HOME) }
-    var platform by remember { mutableStateOf(Platform.YOUTUBE) }
+    // "All" shows a YouTube-style multi-platform Home feed by default.
+    var platform by remember { mutableStateOf(Platform.ALL) }
+    var feedCategory by remember { mutableStateOf("for_you") }
     var sheet by remember { mutableStateOf<ResolveSheetState>(ResolveSheetState.Hidden) }
     // Incremented on every resolve/search and on sheet dismiss, so a
     // stale async result cannot reopen a sheet the user already closed.
@@ -248,8 +252,13 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var searchPager by remember { mutableStateOf<NewPipeYouTubeEngine.Pager?>(null) }
     var searchHasMore by remember { mutableStateOf(false) }
     var searchLoadingMore by remember { mutableStateOf(false) }
+    // Real cards from other platforms (currently Bilibili popular) shown as
+    // a shelf alongside the YouTube feed on the Home tab.
+    var otherFeedCards by remember { mutableStateOf<List<VideoCard>>(emptyList()) }
+    var otherFeedLoading by remember { mutableStateOf(false) }
+    var otherFeedError by remember { mutableStateOf<String?>(null) }
 
-    val activeDownload by DownloadRepository.active.collectAsState()
+    val downloads by DownloadRepository.downloads.collectAsState()
     val library by DownloadRepository.library.collectAsState()
 
     val notificationLauncher =
@@ -346,15 +355,35 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         val seq = requestSeq
         scope.launch {
             try {
-                val pager = NewPipeYouTubeEngine.searchPager(context, query)
-                val results = pager.loadNext()
+                // Multi-platform search: YouTube via NewPipeExtractor plus
+                // yt-dlp search for other platforms when supported (Bilibili).
+                val ytJob: Deferred<Pair<NewPipeYouTubeEngine.Pager, List<VideoCard>>>? =
+                    if (platform == Platform.ALL || platform == Platform.YOUTUBE) {
+                        async {
+                            val p = NewPipeYouTubeEngine.searchPager(context, query)
+                            p to p.loadNext()
+                        }
+                    } else null
+                val otherJob: Deferred<List<VideoCard>>? =
+                    if (platform == Platform.ALL || platform == Platform.BILIBILI) {
+                        val source = PlatformFeeds.searchSourceFor(Platform.BILIBILI, query)
+                        if (source != null) async {
+                            runCatching { YtDlpEngine.platformFeed(context, source, 10, "Bilibili") }
+                                .getOrDefault(emptyList())
+                        } else null
+                    } else null
+
+                val ytResult = ytJob?.await()
+                val otherCards: List<VideoCard> = otherJob?.await().orEmpty()
                 if (seq != requestSeq) return@launch
+                val pager = ytResult?.first
+                val results: List<VideoCard> = ytResult?.second.orEmpty() + otherCards
                 searchPager = pager
-                searchHasMore = pager.hasMore
+                searchHasMore = pager?.hasMore == true
                 if (results.isEmpty()) {
                     sheet = ResolveSheetState.Error(
                         title = "No results found",
-                        message = "Nothing matched \"$query\" on YouTube. Try different words."
+                        message = "Nothing matched \"$query\". Try different words or paste a link."
                     )
                 } else {
                     searchResults = results
@@ -370,7 +399,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         title = "Search failed",
                         message = failureMessage(
                             t,
-                            "YouTube search is unavailable right now. Check your connection and try again."
+                            "Search is unavailable right now. Check your connection and try again."
                         )
                     )
                 }
@@ -396,7 +425,8 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         }
         when {
             UrlUtils.isUrlLike(query) -> resolveUrl(query)
-            platform == Platform.YOUTUBE -> submitSearch(query)
+            platform == Platform.YOUTUBE || platform == Platform.ALL -> submitSearch(query)
+            PlatformFeeds.searchSourceFor(platform, query) != null -> submitSearch(query)
             else -> {
                 sheet = ResolveSheetState.Error(
                     title = "Paste a ${platform.label} link",
@@ -434,7 +464,6 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             return
         }
         ensureNotificationPermission()
-        DownloadRepository.dismissFinished()
         try {
             DownloadRepository.enqueue(
                 context,
@@ -469,13 +498,13 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
         feedLoading = true
         feedError = null
         try {
-            val pager = TrendingFetcher.createPager(context)
+            val pager = NewPipeYouTubeEngine.categoryPager(context, feedCategory)
             val cards = pager.loadNext()
             feedPager = pager
             feedHasMore = pager.hasMore
             feedCards = cards
             if (cards.isEmpty()) {
-                feedError = "Trending is empty right now. Tap Retry to load it again."
+                feedError = "No videos are available right now. Tap Retry to load them again."
             }
         } catch (e: CancellationException) {
             throw e
@@ -483,10 +512,35 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             DiagnosticLog.error("feed", t)
             feedError = failureMessage(
                 t,
-                "Couldn't load trending videos. Check your connection and tap Retry."
+                "Couldn't load videos. Check your connection and tap Retry."
             )
         } finally {
             feedLoading = false
+        }
+    }
+
+    /** Loads the real multi-platform shelf (Bilibili popular) for Home. */
+    fun loadOtherFeed() {
+        if (platform != Platform.ALL && platform != Platform.BILIBILI) {
+            otherFeedCards = emptyList()
+            otherFeedError = null
+            return
+        }
+        otherFeedLoading = true
+        otherFeedError = null
+        scope.launch {
+            try {
+                otherFeedCards = PlatformFeeds.loadFeed(context, Platform.BILIBILI, 12)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                DiagnosticLog.error("platform feed", t)
+                otherFeedCards = emptyList()
+                // A failing optional shelf never breaks the main feed.
+                otherFeedError = failureMessage(t, "Couldn't load this platform's feed.")
+            } finally {
+                otherFeedLoading = false
+            }
         }
     }
 
@@ -537,6 +591,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     LaunchedEffect(feedReloadKey) {
         if (feedReloadKey > 0) loadFeed()
     }
+    LaunchedEffect(platform) { loadOtherFeed() }
 
     LaunchedEffect(sharedLink) {
         val link = sharedLink
@@ -552,6 +607,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                 when (tab) {
                     Tab.HOME -> HomeScreen(
                         platform = platform,
+                        category = feedCategory,
                         results = searchResults,
                         resultsTitle = searchTitle,
                         isSearching = isSearching,
@@ -565,12 +621,16 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                                 context,
                                 ProblemReport.build(
                                     context = context,
-                                    description = "Trending failed to load",
+                                    description = "Home feed failed to load",
                                     error = feedError
                                 )
                             )
                         },
                         onPlatformSelect = { platform = it },
+                        onCategorySelect = {
+                            feedCategory = it
+                            feedReloadKey++
+                        },
                         onSubmitSearch = { resolveInput(it) },
                         onClearSearch = {
                             searchResults = null
@@ -588,7 +648,12 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         onSeeAll = { tab = Tab.TRENDING },
                         onPasteLink = { showPasteSheet = true },
                         onCardClick = { playingCard = it },
-                        onCardDownload = { resolveResultCard(it) }
+                        onCardDownload = { resolveResultCard(it) },
+                        otherFeedCards = otherFeedCards,
+                        otherFeedLoading = otherFeedLoading,
+                        otherFeedError = otherFeedError,
+                        libraryItems = library,
+                        onOpenLibraryItem = { openLibraryItem(context, it) }
                     )
 
                     Tab.TRENDING -> TrendingScreen(
@@ -635,7 +700,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                     )
                 }
 
-                activeDownload?.let { active ->
+                if (downloads.isNotEmpty()) {
                     Box(
                         Modifier
                             .align(Alignment.BottomCenter)
@@ -643,10 +708,11 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         DownloadProgressCard(
-                            active = active,
-                            onCancel = { DownloadRepository.cancel(context) },
-                            onDismiss = { DownloadRepository.dismissFinished() },
-                            onOpen = {
+                            items = downloads,
+                            onCancel = { id -> DownloadRepository.cancel(context, id) },
+                            onCancelAll = { DownloadRepository.cancel(context) },
+                            onDismiss = { id -> DownloadRepository.dismissFinished(id) },
+                            onOpen = { active ->
                                 val uri = active.savedUri
                                 if (uri != null) {
                                     openLibraryItem(
@@ -857,256 +923,18 @@ private fun CrashPopupDialog(
     )
 }
 
-/* ------------------------------- Home tab ------------------------------- */
 
 @Composable
-private fun HomeScreen(
-    platform: Platform,
-    results: List<VideoCard>?,
-    resultsTitle: String,
-    isSearching: Boolean,
-    searchFieldKey: Int,
-    feedCards: List<VideoCard>,
-    feedLoading: Boolean,
-    feedError: String?,
-    onRetryFeed: () -> Unit,
-    onCopyFeedError: () -> Unit,
-    onPlatformSelect: (Platform) -> Unit,
-    onSubmitSearch: (String) -> Unit,
-    onClearSearch: () -> Unit,
-    onSeeAll: () -> Unit,
-    onPasteLink: () -> Unit,
-    onCardClick: (VideoCard) -> Unit,
-    onCardDownload: (VideoCard) -> Unit,
-    feedHasMore: Boolean,
-    feedLoadingMore: Boolean,
-    onLoadMoreFeed: () -> Unit,
-    searchHasMore: Boolean,
-    searchLoadingMore: Boolean,
-    onLoadMoreSearch: () -> Unit
-) {
-    var query by remember(searchFieldKey) { mutableStateOf("") }
-    val showResults = results != null
-    val cards = results ?: feedCards
-    val showFeedLoading = !showResults && feedLoading && feedCards.isEmpty()
-    val showFeedError = !showResults && !feedLoading && feedError != null
-    val hasMore = if (showResults) searchHasMore else feedHasMore
-    val isLoadingMore = if (showResults) searchLoadingMore else feedLoadingMore
-    val onLoadMore = if (showResults) onLoadMoreSearch else onLoadMoreFeed
-
-    // Long lazy grid: only visible cards are composed and scrolling near
-    // the end automatically pulls the next page from NewPipe, so Home and
-    // Search both keep growing like the YouTube app instead of stopping
-    // after the first short page.
-    val gridState = rememberLazyGridState()
-    val nearEnd by remember {
-        derivedStateOf {
-            val info = gridState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 4
-        }
-    }
-    LaunchedEffect(nearEnd, hasMore, isLoadingMore, cards.size) {
-        if (nearEnd && hasMore && !isLoadingMore) onLoadMore()
-    }
-
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        state = gridState,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.White)
-            .statusBarsPadding()
-            .padding(horizontal = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column {
-                Spacer(Modifier.height(12.dp))
-                SearchBar(
-                    value = query,
-                    onValueChange = { query = it },
-                    isSearching = isSearching,
-                    onSubmit = { onSubmitSearch(query) }
-                )
-                Spacer(Modifier.height(16.dp))
-                PlatformChips(selected = platform, onSelect = onPlatformSelect)
-                Spacer(Modifier.height(20.dp))
-            }
-        }
-
-        item(span = { GridItemSpan(maxLineSpan) }) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (showResults) {
-                    "Results"
-                } else if (platform != Platform.YOUTUBE) {
-                    "${platform.label} links"
-                } else {
-                    "Trending Now"
-                },
-                color = SDColors.Ink,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            if (showResults) {
-                Text(
-                    "Clear",
-                    color = SDColors.BrandRed,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onClearSearch() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-            } else if (platform == Platform.YOUTUBE) {
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSeeAll() }
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("See all", color = SDColors.BrandRed, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.width(2.dp))
-                    ChevronRightIcon(SDColors.BrandRed, Modifier.size(16.dp))
-                }
-            }
-        }
-        Column {
-            if (showResults) {
-                Spacer(Modifier.height(2.dp))
-                Text("for \"$resultsTitle\"", color = SDColors.GrayText, fontSize = 13.sp, maxLines = 1)
-            }
-            Spacer(Modifier.height(14.dp))
-        }
-        }
-
-        when {
-            isSearching -> item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    CircularProgressIndicator(color = SDColors.BrandRed)
-                    Spacer(Modifier.height(14.dp))
-                    Text("Searching YouTube…", color = SDColors.GrayText, fontSize = 14.sp)
-                }
-            }
-
-            !showResults && platform != Platform.YOUTUBE -> item(span = { GridItemSpan(maxLineSpan) }) {
-                // Honest panel instead of the YouTube trending grid: keyword
-                // search only exists for YouTube, other platforms work from
-                // a copied post link via yt-dlp.
-                FeedMessage(
-                    title = "Paste a ${platform.label} link",
-                    message = "StreamDock downloads ${platform.label} posts from a copied link, " +
-                        "not from keyword search. Tap the button below (or the centre download " +
-                        "button) and paste the link of the post you want.",
-                    actionLabel = "Paste ${platform.label} link",
-                    onAction = onPasteLink
-                )
-            }
-
-            showFeedLoading -> item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    CircularProgressIndicator(color = SDColors.BrandRed)
-                    Spacer(Modifier.height(14.dp))
-                    Text("Loading trending videos…", color = SDColors.GrayText, fontSize = 14.sp)
-                }
-            }
-
-            showFeedError -> item(span = { GridItemSpan(maxLineSpan) }) {
-                FeedMessage(
-                    title = "Couldn't load trending",
-                    message = feedError ?: "",
-                    actionLabel = "Retry",
-                    onAction = onRetryFeed,
-                    onCopyError = onCopyFeedError
-                )
-            }
-
-            cards.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
-                FeedMessage(
-                    title = "Nothing to show yet",
-                    message = "Search for a video above, or paste a link with the centre button.",
-                    actionLabel = null,
-                    onAction = null
-                )
-            }
-
-            else -> {
-                items(
-                    items = cards,
-                    key = { card -> "${card.url ?: ""}|${card.title}" }
-                ) { card ->
-                    VideoGridCard(
-                        card = card,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { onCardClick(card) },
-                        onDownload = { onCardDownload(card) }
-                    )
-                }
-                // Footer: spinner while the next page loads, otherwise a
-                // manual "Load more" fallback (auto-load also fires above).
-                if (isLoadingMore || hasMore) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isLoadingMore) {
-                                CircularProgressIndicator(
-                                    color = SDColors.BrandRed,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            } else {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(SDColors.BrandGradient)
-                                        .clickable { onLoadMore() }
-                                        .padding(horizontal = 22.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        "Load more videos",
-                                        color = Color.White,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchBar(
+internal fun SearchBar(
     value: String,
     onValueChange: (String) -> Unit,
     isSearching: Boolean,
-    onSubmit: () -> Unit
+    onSubmit: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(28.dp)
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .shadow(5.dp, shape)
             .clip(shape)
@@ -1155,7 +983,7 @@ private fun SearchBar(
 }
 
 @Composable
-private fun PlatformChips(selected: Platform, onSelect: (Platform) -> Unit) {
+internal fun PlatformChips(selected: Platform, onSelect: (Platform) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1173,7 +1001,7 @@ private fun PlatformChips(selected: Platform, onSelect: (Platform) -> Unit) {
 }
 
 @Composable
-private fun PlatformChip(platform: Platform, selected: Boolean, onClick: () -> Unit) {
+internal fun PlatformChip(platform: Platform, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Row(
         Modifier
@@ -1201,7 +1029,7 @@ private fun PlatformChip(platform: Platform, selected: Boolean, onClick: () -> U
 }
 
 @Composable
-private fun VideoGridCard(
+internal fun VideoGridCard(
     card: VideoCard,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -1286,7 +1114,7 @@ private fun VideoGridCard(
 }
 
 @Composable
-private fun DownloadCircleButton(onClick: () -> Unit) {
+internal fun DownloadCircleButton(onClick: () -> Unit) {
     // NewPipe-style download button: a filled brand-gradient circle with a
     // white download arrow. Filled (not the old white-circle/red-arrow),
     // matching the download affordance used across NewPipe's cards.
@@ -1304,7 +1132,7 @@ private fun DownloadCircleButton(onClick: () -> Unit) {
 }
 
 @Composable
-private fun FeedMessage(
+internal fun FeedMessage(
     title: String,
     message: String,
     actionLabel: String?,

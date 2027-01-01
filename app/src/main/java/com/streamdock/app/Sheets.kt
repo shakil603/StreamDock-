@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,12 +78,13 @@ fun OptionsSheet(
     onDismiss: () -> Unit,
     onDownload: (DownloadOption) -> Unit
 ) {
+    val downloadableOptions = media.options.filter { it.kind != OptionKind.LIVE }
     var selectedId by remember(media.sourceUrl, media.options) {
-        mutableStateOf(media.options.firstOrNull()?.id)
+        mutableStateOf(downloadableOptions.firstOrNull()?.id)
     }
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val selected = media.options.firstOrNull { it.id == selectedId }
+    val selected = downloadableOptions.firstOrNull { it.id == selectedId }
     // Single app-named folder on shared storage for every download.
     val destination = "StreamDock"
     val engine = media.engineLabel.ifBlank {
@@ -92,13 +94,15 @@ fun OptionsSheet(
             "yt-dlp (Python)"
         }
     }
-    // Best in-app playable stream: a progressive file already contains
-    // sound; a video-only stream can still be previewed (muted).
-    val playable = media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
+    // Best in-app playable stream: a live HLS/DASH manifest first for live
+    // links, otherwise a progressive file (sound included) or audio-only.
+    val playable = (if (media.isLive) media.options.firstOrNull { it.kind == OptionKind.LIVE } else null)
+        ?: media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
         ?: media.options.firstOrNull { it.kind != OptionKind.AUDIO }
         ?: media.options.firstOrNull { it.kind == OptionKind.AUDIO }
     val playableHasSound = playable?.kind == OptionKind.PROGRESSIVE ||
-        playable?.kind == OptionKind.DIRECT || playable?.kind == OptionKind.AUDIO
+        playable?.kind == OptionKind.DIRECT || playable?.kind == OptionKind.AUDIO ||
+        playable?.kind == OptionKind.LIVE
     var showPlayer by remember(media.sourceUrl) { mutableStateOf(false) }
     var descriptionExpanded by remember(media.sourceUrl) { mutableStateOf(false) }
 
@@ -166,6 +170,17 @@ fun OptionsSheet(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(media.uploader, color = SDColors.GrayText, fontSize = 13.sp, maxLines = 1)
+                    if (media.isLive) {
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(SDColors.BrandRed)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("● LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     val meta = listOf(media.durationText, media.viewsText, media.uploadDateText)
                         .filter { it.isNotBlank() }
                         .joinToString(" • ")
@@ -270,7 +285,13 @@ fun OptionsSheet(
                         PlayIcon(SDColors.BrandRed, Modifier.size(16.dp))
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            if (playableHasSound) "Watch now" else "Watch preview (no sound)",
+                            if (media.isLive) {
+                                if (playable?.audioOnly == true) "Listen live" else "Watch live"
+                            } else if (playableHasSound) {
+                                "Watch now"
+                            } else {
+                                "Watch preview (no sound)"
+                            },
                             color = SDColors.BrandRed,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
@@ -280,11 +301,23 @@ fun OptionsSheet(
             }
 
             Spacer(Modifier.height(22.dp))
-            Text("Quality", color = SDColors.Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
+            if (downloadableOptions.isEmpty()) {
+                Text("Live stream", color = SDColors.Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Live HLS/DASH streams play here in real time and can't be saved as a single file. " +
+                        "Tap below to open the live player.",
+                    color = SDColors.GrayText,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            } else {
+                Text("Quality", color = SDColors.Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+            }
 
-            val videoOptions = media.options.filter { it.kind != OptionKind.AUDIO }
-            val audioOptions = media.options.filter { it.kind == OptionKind.AUDIO }
+            val videoOptions = downloadableOptions.filter { it.kind != OptionKind.AUDIO }
+            val audioOptions = downloadableOptions.filter { it.kind == OptionKind.AUDIO }
 
             if (videoOptions.isNotEmpty()) {
                 Text(
@@ -323,13 +356,18 @@ fun OptionsSheet(
                     .height(54.dp)
                     .clip(RoundedCornerShape(27.dp))
                     .background(SDColors.BrandGradientDiagonal)
-                    .clickable(enabled = selected != null) {
-                        selected?.let(onDownload)
+                    .clickable(enabled = selected != null || playable != null) {
+                        if (selected != null) onDownload(selected)
+                        else if (playable != null) showPlayer = true
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    if (selected != null) "Download • ${selected.formatLabel}" else "Download",
+                    when {
+                        selected != null -> "Download • ${selected.formatLabel}"
+                        playable != null -> if (playable.audioOnly) "Listen live" else "Watch live"
+                        else -> "Download"
+                    },
                     color = Color.White,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
@@ -354,7 +392,8 @@ fun OptionsSheet(
                 hasSound = playableHasSound || !option.audioUrl.isNullOrBlank(),
                 sourceUrl = media.sourceUrl,
                 audioUrl = option.audioUrl,
-                audioOnly = option.kind == OptionKind.AUDIO,
+                audioOnly = option.kind == OptionKind.AUDIO ||
+                    (option.kind == OptionKind.LIVE && option.audioOnly),
                 artworkUrl = media.thumbUrl,
                 artistName = media.uploader,
                 qualityOptions = media.options,
@@ -416,10 +455,13 @@ fun VideoPlayerDialog(
         resolving = true
         try {
             val media = EngineResolver.resolveLink(context, sourceUrl ?: url)
-            val option = (if (audioOnly) media.options.firstOrNull { it.kind == OptionKind.AUDIO } else null)
+            val option = (if (audioOnly) media.options.firstOrNull { it.audioOnly && it.kind == OptionKind.LIVE } else null)
+                ?: (if (media.isLive) media.options.firstOrNull { it.kind == OptionKind.LIVE && !it.audioOnly } else null)
+                ?: (if (audioOnly) media.options.firstOrNull { it.kind == OptionKind.AUDIO } else null)
                 ?: media.options.firstOrNull { it.kind == OptionKind.PROGRESSIVE }
                 ?: media.options.firstOrNull { it.kind == OptionKind.DIRECT }
                 ?: media.options.firstOrNull { it.kind == OptionKind.MERGED }
+                ?: media.options.firstOrNull { it.kind == OptionKind.LIVE }
                 ?: media.options.firstOrNull()
                 ?: throw IllegalStateException("No playable audio or video stream was found.")
             resolvedUri = option.videoUrl
@@ -445,7 +487,7 @@ fun VideoPlayerDialog(
                     title = title,
                     artistName = artistName?.takeIf { it.isNotBlank() }
                         ?: UrlUtils.platformLabelFor(sourceUrl ?: url),
-                    audioOnly = audioOnly,
+                    audioOnly = audioOnly || (activeOption?.kind == OptionKind.LIVE && activeOption?.audioOnly == true),
                     artworkUrl = artworkUrl,
                     qualityOptions = availableOptions,
                     selectedQualityId = activeOption?.id,
@@ -592,6 +634,7 @@ private fun OptionRow(option: DownloadOption, selected: Boolean, onClick: () -> 
                     OptionKind.MERGED -> "High quality • audio merged on-device"
                     OptionKind.AUDIO -> "Audio only file"
                     OptionKind.DIRECT -> "Direct media file"
+                    OptionKind.LIVE -> "Live stream • play only"
                 },
                 color = SDColors.LightGray,
                 fontSize = 12.sp
@@ -847,15 +890,20 @@ fun ResolveStatusSheet(
     }
 }
 
-/** Floating card above the bottom bar while a download runs / finishes. */
+/** Floating card above the bottom bar showing every active/queued/finished download. */
 @Composable
 fun DownloadProgressCard(
-    active: ActiveDownload,
-    onCancel: () -> Unit,
-    onDismiss: () -> Unit,
-    onOpen: () -> Unit
+    items: List<ActiveDownload>,
+    onCancel: (String) -> Unit,
+    onCancelAll: () -> Unit,
+    onDismiss: (String) -> Unit,
+    onOpen: (ActiveDownload) -> Unit
 ) {
-    val context = LocalContext.current
+    if (items.isEmpty()) return
+    val running = items.filter {
+        it.state == DlState.RUNNING || it.state == DlState.MERGING || it.state == DlState.QUEUED
+    }
+    val totalSpeed = running.sumOf { it.speedBytesPerSec.coerceAtLeast(0L) }
     val shape = RoundedCornerShape(20.dp)
     Column(
         Modifier
@@ -863,28 +911,101 @@ fun DownloadProgressCard(
             .shadow(10.dp, shape)
             .clip(shape)
             .background(Color.White)
-            .padding(16.dp)
+            .padding(14.dp)
     ) {
+        if (items.size > 1) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SDColors.BrandGradientDiagonal),
+                    contentAlignment = Alignment.Center
+                ) {
+                    DownloadIcon(Color.White, Modifier.size(18.dp), bold = true)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${items.size} downloads",
+                        color = SDColors.Ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        listOfNotNull(
+                            "${running.size} active".takeIf { running.isNotEmpty() },
+                            Formatters.formatSpeed(totalSpeed).takeIf { totalSpeed > 0L }
+                        ).joinToString(" • ").ifBlank { "Finished" },
+                        color = SDColors.GrayText,
+                        fontSize = 11.5.sp
+                    )
+                }
+                if (running.size > 1) {
+                    Text(
+                        "Cancel all",
+                        color = SDColors.BrandRed,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onCancelAll() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        Column(
+            Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items.forEach { active ->
+                DownloadItemRow(
+                    active = active,
+                    compact = items.size > 1,
+                    onCancel = { onCancel(active.id) },
+                    onDismiss = { onDismiss(active.id) },
+                    onOpen = { onOpen(active) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadItemRow(
+    active: ActiveDownload,
+    compact: Boolean,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit
+) {
+    val context = LocalContext.current
+    val inProgress = active.state == DlState.RUNNING ||
+        active.state == DlState.MERGING || active.state == DlState.QUEUED
+    Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(if (compact) 34.dp else 44.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(SDColors.BrandGradientDiagonal),
                 contentAlignment = Alignment.Center
             ) {
                 when (active.state) {
-                    DlState.DONE -> CheckIcon(Color.White, Modifier.size(22.dp))
-                    DlState.FAILED, DlState.CANCELLED -> CloseIcon(Color.White, Modifier.size(20.dp))
-                    else -> DownloadIcon(Color.White, Modifier.size(22.dp), bold = true)
+                    DlState.DONE -> CheckIcon(Color.White, Modifier.size(20.dp))
+                    DlState.FAILED, DlState.CANCELLED -> CloseIcon(Color.White, Modifier.size(18.dp))
+                    else -> DownloadIcon(Color.White, Modifier.size(20.dp), bold = true)
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     active.title,
                     color = SDColors.Ink,
-                    fontSize = 14.sp,
+                    fontSize = if (compact) 13.sp else 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -892,23 +1013,23 @@ fun DownloadProgressCard(
                 Text(
                     progressStatusLine(active),
                     color = SDColors.GrayText,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (active.progress >= 0f && (active.state == DlState.RUNNING || active.state == DlState.MERGING)) {
+            if (active.progress >= 0f && inProgress) {
                 Text(
                     "${(active.progress * 100f).toInt()}%",
                     color = SDColors.BrandRed,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-        if (active.progress >= 0f) {
+        Spacer(Modifier.height(10.dp))
+        if (active.progress >= 0f && active.state != DlState.QUEUED) {
             LinearProgressIndicator(
                 progress = active.progress.coerceIn(0f, 1f),
                 modifier = Modifier
@@ -929,67 +1050,71 @@ fun DownloadProgressCard(
             )
         }
 
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 listOfNotNull(
-                    active.displayName.takeIf { it.isNotBlank() },
+                    active.displayName.takeIf { it.isNotBlank() && !compact },
                     Formatters.formatBytes(active.downloadedBytes).takeIf {
                         active.state == DlState.DONE && active.downloadedBytes > 0L
                     }
                 ).joinToString(" • "),
                 color = SDColors.LightGray,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (active.state == DlState.RUNNING || active.state == DlState.MERGING) {
+                if (inProgress) {
                     Text(
                         "Cancel",
                         color = SDColors.BrandRed,
-                        fontSize = 13.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onCancel() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 } else {
                     if (active.state == DlState.DONE && active.savedUri != null) {
                         Text(
                             "Open",
                             color = SDColors.BrandRed,
-                            fontSize = 13.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { onOpen() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
                         )
                     }
                     Text(
                         "Dismiss",
                         color = SDColors.GrayText,
-                        fontSize = 13.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onDismiss() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }
             }
         }
         if (active.state == DlState.FAILED) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(21.dp))
-                    .border(1.dp, SDColors.BrandRed, RoundedCornerShape(21.dp))
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(19.dp))
+                    .border(1.dp, SDColors.BrandRed, RoundedCornerShape(19.dp))
                     .clickable {
                         ProblemReport.copy(
                             context,
@@ -1009,7 +1134,7 @@ fun DownloadProgressCard(
                 Text(
                     "Copy error report",
                     color = SDColors.BrandRed,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -1018,6 +1143,7 @@ fun DownloadProgressCard(
 }
 
 private fun progressStatusLine(active: ActiveDownload): String = when (active.state) {
+    DlState.QUEUED -> "Waiting in queue…"
     DlState.MERGING -> "Merging audio + video…"
     DlState.DONE -> active.message.ifBlank { "Download complete" }
     DlState.FAILED -> active.message.ifBlank { "Download failed" }

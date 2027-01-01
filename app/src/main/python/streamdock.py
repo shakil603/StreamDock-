@@ -121,6 +121,9 @@ def _clean_info(info):
         "upload_date": info.get("upload_date") or "",
         "duration": info.get("duration"),
         "view_count": info.get("view_count"),
+        "is_live": bool(info.get("is_live") or info.get("live_status") == "is_live"),
+        "live_status": info.get("live_status") or "",
+        "http_headers": info.get("http_headers") or {},
         "thumbnail": _best_thumb(info),
         "webpage_url": info.get("webpage_url") or info.get("original_url") or "",
         "url": info.get("url") or "",
@@ -201,6 +204,60 @@ def _tail(logger, fallback):
         # extractor error). Cap to keep the error readable.
         return " | ".join(logger.lines[-4:])
     return fallback
+
+
+def platform_feed(source, limit=16):
+    """Load a flat list of real videos from a public listing or yt-dlp search
+    prefix (e.g. 'bilisearch10:music', 'scsearch10:lofi'), without resolving
+    each item's individual streams. Used by the multi-platform Home feed."""
+    logger = _CollectLogger()
+    try:
+        opts = _base_opts(
+            extra={
+                "extract_flat": "in_playlist",
+                "lazy_playlist": True,
+                "playlistend": max(1, min(int(limit), 40)),
+                "noplaylist": False,
+                "ignoreerrors": True,
+                "skip_download": True,
+            },
+            logger=logger,
+        )
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(source, download=False)
+        if not info:
+            return _error(_tail(logger, "No videos were found for this feed."))
+        entries = info.get("entries")
+        if not entries:
+            return _error(_tail(logger, "No videos were found for this feed."))
+        items = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            url = entry.get("webpage_url") or entry.get("url") or ""
+            if url and not url.startswith("http"):
+                continue
+            items.append(
+                {
+                    "id": entry.get("id") or "",
+                    "title": entry.get("title") or "",
+                    "url": url,
+                    "thumbnail": _best_thumb(entry),
+                    "channel": entry.get("uploader") or entry.get("channel") or "",
+                    "duration": entry.get("duration"),
+                    "view_count": entry.get("view_count"),
+                    "timestamp": entry.get("timestamp"),
+                    "upload_date": entry.get("upload_date") or "",
+                    "is_live": bool(entry.get("is_live") or entry.get("live_status") == "is_live"),
+                }
+            )
+            if len(items) >= limit:
+                break
+        if not items:
+            return _error(_tail(logger, "No playable videos were found for this feed."))
+        return _json({"items": items})
+    except Exception as exc:
+        return _error(_tail(logger, "{}: {}".format(type(exc).__name__, exc)))
 
 
 def engine_version():

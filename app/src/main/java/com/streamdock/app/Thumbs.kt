@@ -47,11 +47,16 @@ private object ThumbMemoryCache {
 }
 
 private fun loadThumbBitmap(url: String): Bitmap? {
-    val request = okhttp3.Request.Builder()
+    val builder = okhttp3.Request.Builder()
         .url(url)
         .header("User-Agent", HttpClients.USER_AGENT)
-        .get()
-        .build()
+    // Bilibili's image CDN rejects hotlinking without its own Referer.
+    if (url.contains("hdslb.com", ignoreCase = true) ||
+        url.contains("bilibili.com", ignoreCase = true)
+    ) {
+        builder.header("Referer", "https://www.bilibili.com/")
+    }
+    val request = builder.get().build()
     HttpClients.client.newCall(request).execute().use { resp ->
         if (!resp.isSuccessful) return null
         val bytes = resp.body?.bytes() ?: return null

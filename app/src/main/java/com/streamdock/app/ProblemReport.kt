@@ -210,27 +210,30 @@ object ProblemReport {
     }
 
     private fun activeDownloadSummary(): String {
-        val active = DownloadRepository.active.value ?: return "none"
-        val progressText = if (active.progress >= 0f) {
-            "${(active.progress * 100f).toInt()}%"
-        } else {
-            "indeterminate"
+        val items = DownloadRepository.downloads.value
+        if (items.isEmpty()) return "none"
+        return items.joinToString(" | ") { active ->
+            val progressText = if (active.progress >= 0f) {
+                "${(active.progress * 100f).toInt()}%"
+            } else {
+                "indeterminate"
+            }
+            val sizeText = if (active.totalBytes > 0L) {
+                "${formatBytes(active.downloadedBytes)} of ${formatBytes(active.totalBytes)}"
+            } else if (active.downloadedBytes > 0L) {
+                formatBytes(active.downloadedBytes)
+            } else {
+                ""
+            }
+            val parts = listOfNotNull(
+                "${active.state}",
+                active.title.take(60).takeIf { it.isNotBlank() },
+                progressText.takeIf { active.state == DlState.RUNNING || active.state == DlState.MERGING },
+                sizeText.takeIf { it.isNotBlank() },
+                active.message.take(160).takeIf { it.isNotBlank() }
+            )
+            parts.joinToString(" • ")
         }
-        val sizeText = if (active.totalBytes > 0L) {
-            "${formatBytes(active.downloadedBytes)} of ${formatBytes(active.totalBytes)}"
-        } else if (active.downloadedBytes > 0L) {
-            formatBytes(active.downloadedBytes)
-        } else {
-            ""
-        }
-        val parts = listOfNotNull(
-            "${active.state}",
-            active.title.take(60).takeIf { it.isNotBlank() },
-            progressText.takeIf { active.state == DlState.RUNNING || active.state == DlState.MERGING },
-            sizeText.takeIf { it.isNotBlank() },
-            active.message.take(160).takeIf { it.isNotBlank() }
-        )
-        return parts.joinToString(" • ")
     }
 
     private fun formatBytes(bytes: Long): String =
