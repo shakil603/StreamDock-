@@ -26,6 +26,7 @@ class StreamDockApp : Application() {
         // Install crash capture first, so even a failure during the rest
         // of startup is saved and shown as a copyable report next launch.
         CrashReporter.install(this)
+        DownloadSettings.init(this)
         try {
             NewPipeYouTubeEngine.init(this)
         } catch (t: Throwable) {

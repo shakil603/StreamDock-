@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
@@ -27,6 +28,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamExtractor
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 
 /** Shared HTTP clients. */
@@ -41,17 +43,23 @@ object HttpClients {
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .callTimeout(120, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
-    /** No call timeout: used for the actual media downloads. */
+    /**
+     * No call timeout: used for the actual media downloads. A larger
+     * connection pool is essential when several files and several parallel
+     * byte-range chunks per file are in flight at once.
+     */
     val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(24, 5, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -201,6 +209,62 @@ object YtDlpEngine {
             resolved
         }
 
+    /**
+     * Flat listing / keyword search for platforms supported by yt-dlp
+     * (e.g. Bilibili search, SoundCloud search). Returns real cards only;
+     * failures are thrown so the UI can show an honest fallback.
+     */
+    suspend fun platformFeed(
+        context: Context,
+        source: String,
+        limit: Int = 16,
+        platformLabel: String = ""
+    ): List<VideoCard> = withContext(Dispatchers.IO) {
+        init(context)
+        val json = callBridge("platform_feed", source, limit)
+        val error = json.optString("error")
+        val arr = json.optJSONArray("items")
+        if (error.isNotBlank() && (arr == null || arr.length() == 0)) {
+            throw IOException(friendlyError(error))
+        }
+        if (arr == null) return@withContext emptyList()
+        val label = platformLabel.ifBlank { UrlUtils.platformLabelFor(source) }
+        val cards = mutableListOf<VideoCard>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url")
+            val title = o.optString("title")
+            if (url.isBlank() || title.isBlank()) continue
+            val views = Formatters.formatCount(o.optLong("view_count"))
+            val rawDate = o.optString("upload_date")
+            val published = if (rawDate.length == 8) {
+                try {
+                    SimpleDateFormat("d MMM yyyy", Locale.US)
+                        .format(SimpleDateFormat("yyyyMMdd", Locale.US).apply { isLenient = false }.parse(rawDate))
+                } catch (t: Throwable) { "" }
+            } else ""
+            val durationSec = if (o.has("duration") && !o.isNull("duration")) o.optLong("duration") else 0L
+            val isLive = o.optBoolean("is_live")
+            cards.add(
+                VideoCard(
+                    title = title,
+                    channel = o.optString("channel").ifBlank { label },
+                    viewsLine = listOfNotNull(
+                        views.takeIf { it.isNotBlank() },
+                        published.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ").ifBlank { label },
+                    duration = if (isLive) "LIVE" else Formatters.formatDuration(durationSec),
+                    thumbUrl = o.optString("thumbnail").takeIf { it.isNotBlank() },
+                    url = url,
+                    viewCount = o.optLong("view_count").takeIf { it > 0L } ?: 0L,
+                    platform = label,
+                    isLive = isLive
+                )
+            )
+        }
+        cards
+    }
+
     private fun callBridge(function: String, vararg args: Any): JSONObject {
         val py = try {
             Python.getInstance()
@@ -228,7 +292,8 @@ object YtDlpEngine {
         val acodec: String,
         val height: Int,
         val abr: Int,
-        val url: String
+        val url: String,
+        val protocol: String = ""
     ) {
         val isVideo: Boolean get() = vcodec.isNotBlank() && vcodec != "none"
         val isAudio: Boolean get() = acodec.isNotBlank() && acodec != "none"
@@ -245,6 +310,7 @@ object YtDlpEngine {
         val uploadDateText = uploadDateTextFromJson(json)
 
         val formats = mutableListOf<Fmt>()
+        val liveManifests = mutableListOf<Fmt>()
         val arr = json.optJSONArray("formats")
         if (arr != null) {
             for (i in 0 until arr.length()) {
@@ -253,10 +319,29 @@ object YtDlpEngine {
                 if (formatUrl.isBlank() || formatUrl == "null") continue
                 val cleanPath = formatUrl.substringBefore('?').lowercase(Locale.US)
                 val protocol = o.optString("protocol").lowercase(Locale.US)
-                // HLS/DASH manifests are not single files our downloader can save.
+                // HLS/DASH manifests can't be saved as one file, but they ARE
+                // what ExoPlayer needs to play YouTube live video & audio.
                 if (cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".mpd") ||
-                    protocol.contains("m3u8") || protocol.contains("dash")
-                ) continue
+                    protocol.contains("m3u8") || protocol.contains("dash") ||
+                    protocol.contains("hls")
+                ) {
+                    liveManifests.add(
+                        Fmt(
+                            formatId = o.optString("format_id"),
+                            ext = o.optString("ext").lowercase(Locale.US),
+                            vcodec = o.optString("vcodec").takeUnless { it == "null" }.orEmpty(),
+                            acodec = o.optString("acodec").takeUnless { it == "null" }.orEmpty(),
+                            height = if (o.has("height") && !o.isNull("height")) o.optInt("height") else 0,
+                            abr = when {
+                                o.has("abr") && !o.isNull("abr") -> o.optDouble("abr").toInt()
+                                o.has("tbr") && !o.isNull("tbr") -> o.optDouble("tbr").toInt()
+                                else -> 0
+                            },
+                            url = formatUrl
+                        ).copy(protocol = protocol)
+                    )
+                    continue
+                }
                 val abrValue = when {
                     o.has("abr") && !o.isNull("abr") -> o.optDouble("abr").toInt()
                     o.has("tbr") && !o.isNull("tbr") -> o.optDouble("tbr").toInt()
@@ -449,6 +534,57 @@ object YtDlpEngine {
             }
         }
 
+        val isLive = json.optBoolean("is_live") || json.optString("live_status") == "is_live"
+        if (isLive) {
+            val liveOptions = mutableListOf<DownloadOption>()
+            val hls = liveManifests.firstOrNull {
+                it.protocol.contains("m3u8") || it.protocol.contains("hls") ||
+                    it.url.substringBefore('?').lowercase(Locale.US).endsWith(".m3u8")
+            }
+            val dash = liveManifests.firstOrNull {
+                it.protocol.contains("dash") ||
+                    it.url.substringBefore('?').lowercase(Locale.US).endsWith(".mpd")
+            }
+            if (hls != null) {
+                liveOptions.add(
+                    DownloadOption(
+                        id = "live-hls-${hls.formatId}",
+                        label = "LIVE • HLS (video + audio)",
+                        formatLabel = "LIVE",
+                        ext = "m3u8",
+                        mime = "application/x-mpegURL",
+                        kind = OptionKind.LIVE,
+                        videoUrl = hls.url
+                    )
+                )
+            }
+            if (dash != null) {
+                liveOptions.add(
+                    DownloadOption(
+                        id = "live-dash-${dash.formatId}",
+                        label = "LIVE • DASH (video + audio)",
+                        formatLabel = "LIVE",
+                        ext = "mpd",
+                        mime = "application/dash+xml",
+                        kind = OptionKind.LIVE,
+                        videoUrl = dash.url
+                    )
+                )
+            }
+            val liveAudio = audioOptions.firstOrNull()
+            if (liveAudio != null) {
+                liveOptions.add(
+                    liveAudio.copy(
+                        id = "live-${liveAudio.id}",
+                        label = "LIVE • ${liveAudio.label}",
+                        kind = OptionKind.LIVE,
+                        audioOnly = true
+                    )
+                )
+            }
+            options = liveOptions + options
+        }
+
         if (options.isEmpty()) {
             throw IOException(
                 "yt-dlp found no downloadable formats for this link. " +
@@ -467,7 +603,8 @@ object YtDlpEngine {
             options = options,
             description = descriptionText,
             uploadDateText = uploadDateText,
-            engineLabel = "yt-dlp (Python)"
+            engineLabel = "yt-dlp (Python)",
+            isLive = isLive
         )
     }
 
@@ -582,6 +719,7 @@ object NewPipeYouTubeEngine {
             init(context)
             val problems = mutableListOf<String>()
             var metadata: FetchedMetadata? = null
+            var detectedLive = false
             try {
                 // NOTE: deliberately NOT StreamInfo.getInfo(url). That helper
                 // throws a generic "Could not get any stream..." error (and
@@ -595,6 +733,15 @@ object NewPipeYouTubeEngine {
                 extractor.fetchPage()
                 val fetched = fetchMetadata(extractor)
                 metadata = fetched
+                val streamType = runCatching { extractor.streamType }
+                    .getOrDefault(StreamType.VIDEO_STREAM)
+                val isLive = streamType == StreamType.LIVE_STREAM ||
+                    streamType == StreamType.AUDIO_LIVE_STREAM ||
+                    streamType == StreamType.POST_LIVE_STREAM ||
+                    streamType == StreamType.POST_LIVE_AUDIO_STREAM
+                detectedLive = isLive
+                val hlsUrl = runCatching { extractor.hlsUrl }.getOrNull().orEmpty()
+                val dashUrl = runCatching { extractor.dashMpdUrl }.getOrNull().orEmpty()
                 val resolved = buildResolved(
                     metadata = fetched,
                     sourceUrl = url,
@@ -606,7 +753,10 @@ object NewPipeYouTubeEngine {
                     },
                     videoOnlyStreams = streamListOrEmpty("video-only streams", problems) {
                         extractor.videoOnlyStreams
-                    }
+                    },
+                    isLive = isLive,
+                    hlsUrl = hlsUrl,
+                    dashUrl = dashUrl
                 )
                 if (resolved.options.isNotEmpty()) {
                     DiagnosticLog.log(
@@ -632,7 +782,7 @@ object NewPipeYouTubeEngine {
                     "yt-dlp fallback OK with ${fallback.options.size} options; " +
                         "NewPipe problems: ${problems.joinToString(" | ").take(160)}"
                 )
-                return@withContext mergeMetadata(metadata, fallback, url)
+                return@withContext mergeMetadata(metadata, fallback, url, detectedLive)
             } catch (t: Throwable) {
                 DiagnosticLog.error("youtube fallback", t)
                 val detail = t.message?.takeIf { it.isNotBlank() }
@@ -710,6 +860,31 @@ object NewPipeYouTubeEngine {
                 DiagnosticLog.error("newpipe search", t)
                 throw IOException(friendlyError(t), t)
             }
+        }
+
+    /** YouTube-style Home category feed (For you / Music / Gaming / Live). */
+    suspend fun categoryPager(context: Context, category: String): Pager = when (category) {
+        "music" -> try {
+            kioskPager(context, "trending_music")
+        } catch (t: Throwable) {
+            searchPager(context, "music")
+        }
+        "gaming" -> try {
+            kioskPager(context, "trending_gaming")
+        } catch (t: Throwable) {
+            searchPager(context, "gaming")
+        }
+        "live" -> searchPager(context, "live streams")
+        else -> trendingPager(context)
+    }
+
+    private suspend fun kioskPager(context: Context, id: String): Pager =
+        withContext(Dispatchers.IO) {
+            init(context)
+            val extractor = ServiceList.YouTube.kioskList.getExtractorById(id, null)
+            extractor.fetchPage()
+            val first = extractor.initialPage ?: throw IOException("Kiosk $id returned no page")
+            Pager(extractor, first)
         }
 
     /**
@@ -836,9 +1011,10 @@ object NewPipeYouTubeEngine {
     private fun mergeMetadata(
         metadata: FetchedMetadata?,
         fallback: ResolvedMedia,
-        sourceUrl: String
+        sourceUrl: String,
+        isLive: Boolean = false
     ): ResolvedMedia {
-        if (metadata == null) return fallback
+        if (metadata == null) return fallback.copy(isLive = fallback.isLive || isLive)
         return fallback.copy(
             title = metadata.title.ifBlank { fallback.title },
             uploader = metadata.uploader.ifBlank { fallback.uploader },
@@ -852,7 +1028,8 @@ object NewPipeYouTubeEngine {
                 "NewPipeExtractor + yt-dlp fallback"
             } else {
                 fallback.engineLabel
-            }
+            },
+            isLive = fallback.isLive || isLive
         )
     }
 
@@ -867,14 +1044,18 @@ object NewPipeYouTubeEngine {
             val viewsLine = listOfNotNull(views.takeIf { it.isNotBlank() }, published)
                 .joinToString(" • ")
                 .ifBlank { "YouTube" }
+            val isLive = s.streamType == StreamType.LIVE_STREAM ||
+                s.streamType == StreamType.AUDIO_LIVE_STREAM
             VideoCard(
                 title = title,
                 channel = s.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube",
-                viewsLine = viewsLine,
-                duration = Formatters.formatDuration(s.duration),
+                viewsLine = if (isLive) "LIVE now".takeIf { views.isBlank() } ?: viewsLine else viewsLine,
+                duration = if (isLive) "LIVE" else Formatters.formatDuration(s.duration),
                 thumbUrl = thumb,
                 url = url,
-                viewCount = if (s.viewCount > 0) s.viewCount else 0L
+                viewCount = if (s.viewCount > 0) s.viewCount else 0L,
+                platform = "YouTube",
+                isLive = isLive
             )
         }
 
@@ -883,7 +1064,10 @@ object NewPipeYouTubeEngine {
         sourceUrl: String,
         videoStreams: List<VideoStream>,
         audioStreams: List<AudioStream>,
-        videoOnlyStreams: List<VideoStream>
+        videoOnlyStreams: List<VideoStream>,
+        isLive: Boolean = false,
+        hlsUrl: String = "",
+        dashUrl: String = ""
     ): ResolvedMedia {
         val title = metadata.title.ifBlank { "Untitled video" }
         val uploader = metadata.uploader.ifBlank { "YouTube" }
@@ -1052,8 +1236,57 @@ object NewPipeYouTubeEngine {
                 emptyList()
             }
 
-        val options = progressiveOptions + mergedOptions + webmMergedOptions +
+        var options = progressiveOptions + mergedOptions + webmMergedOptions +
             videoOnlyOptions + audioOptions
+
+        // YouTube live video/audio arrives as an HLS (or DASH) manifest, not
+        // as a single downloadable file. ExoPlayer plays both natively; put
+        // the live manifest first so tapping a live link starts playback.
+        if (isLive) {
+            val liveOptions = mutableListOf<DownloadOption>()
+            if (hlsUrl.startsWith("http") &&
+                (hlsUrl.contains("m3u8", ignoreCase = true) || hlsUrl.contains("hls", ignoreCase = true))
+            ) {
+                liveOptions.add(
+                    DownloadOption(
+                        id = "np-live-hls",
+                        label = "LIVE • HLS (video + audio)",
+                        formatLabel = "LIVE",
+                        ext = "m3u8",
+                        mime = "application/x-mpegURL",
+                        kind = OptionKind.LIVE,
+                        videoUrl = hlsUrl
+                    )
+                )
+            }
+            if (dashUrl.startsWith("http") &&
+                (dashUrl.contains("mpd", ignoreCase = true) || dashUrl.contains("dash", ignoreCase = true))
+            ) {
+                liveOptions.add(
+                    DownloadOption(
+                        id = "np-live-dash",
+                        label = "LIVE • DASH (video + audio)",
+                        formatLabel = "LIVE",
+                        ext = "mpd",
+                        mime = "application/dash+xml",
+                        kind = OptionKind.LIVE,
+                        videoUrl = dashUrl
+                    )
+                )
+            }
+            val liveAudio = audioOptions.firstOrNull()
+            if (liveAudio != null) {
+                liveOptions.add(
+                    liveAudio.copy(
+                        id = "np-live-audio-${liveAudio.id}",
+                        label = "LIVE • ${liveAudio.label}",
+                        kind = OptionKind.LIVE,
+                        audioOnly = true
+                    )
+                )
+            }
+            options = liveOptions + options
+        }
         // An empty list is NOT an exception here: resolve() falls back to
         // yt-dlp and merges this metadata with the fallback's formats.
 
@@ -1061,14 +1294,15 @@ object NewPipeYouTubeEngine {
             title = title,
             uploader = uploader,
             thumbUrl = thumb,
-            durationText = durationText,
+            durationText = if (isLive && durationText.isBlank()) "LIVE" else durationText,
             viewsText = viewsText,
             platformLabel = "YouTube",
             sourceUrl = sourceUrl,
             options = options,
             description = metadata.description,
             uploadDateText = metadata.uploadDateText,
-            engineLabel = "NewPipeExtractor"
+            engineLabel = "NewPipeExtractor",
+            isLive = isLive
         )
     }
 
@@ -1142,5 +1376,87 @@ object EngineResolver {
         } else {
             YtDlpEngine.resolve(context, url)
         }
+    }
+}
+
+/**
+ * Real, public video listings for the multi-platform YouTube-style Home feed.
+ * Everything here comes from a live source (Bilibili's public popular API or
+ * yt-dlp flat extraction) - no fabricated/demo cards.
+ */
+object PlatformFeeds {
+
+    /** Bilibili's public "Popular" feed, no login required. */
+    suspend fun bilibiliPopular(limit: Int = 16): List<VideoCard> =
+        withContext(Dispatchers.IO) {
+            val request = okhttp3.Request.Builder()
+                .url("https://api.bilibili.com/x/web-interface/popular?pn=1&ps=$limit")
+                .header("User-Agent", HttpClients.USER_AGENT)
+                .header("Referer", "https://www.bilibili.com/")
+                .get()
+                .build()
+            HttpClients.client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("Bilibili returned HTTP ${resp.code}")
+                val root = JSONObject(resp.body?.string().orEmpty())
+                if (root.optInt("code") != 0) {
+                    throw IOException("Bilibili API code ${root.optInt("code")}")
+                }
+                val list = root.optJSONObject("data")?.optJSONArray("list")
+                    ?: return@use emptyList()
+                val cards = mutableListOf<VideoCard>()
+                for (i in 0 until list.length()) {
+                    val o = list.optJSONObject(i) ?: continue
+                    val bvid = o.optString("bvid")
+                    val title = o.optString("title")
+                    if (bvid.isBlank() || title.isBlank()) continue
+                    val owner = o.optJSONObject("owner")
+                    val stat = o.optJSONObject("stat")
+                    val views = stat?.optLong("view") ?: 0L
+                    cards.add(
+                        VideoCard(
+                            title = title,
+                            channel = owner?.optString("name").orEmpty().ifBlank { "Bilibili" },
+                            viewsLine = listOfNotNull(
+                                Formatters.formatCount(views).takeIf { it.isNotBlank() },
+                                o.optLong("pubdate").takeIf { it > 0L }?.let {
+                                    try {
+                                        SimpleDateFormat("d MMM yyyy", Locale.US).format(Date(it * 1000L))
+                                    } catch (t: Throwable) { "" }
+                                }?.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ").ifBlank { "Bilibili" },
+                            duration = Formatters.formatDuration(o.optLong("duration")),
+                            thumbUrl = o.optString("pic").takeIf { it.isNotBlank() },
+                            url = "https://www.bilibili.com/video/$bvid",
+                            viewCount = views,
+                            platform = "Bilibili"
+                        )
+                    )
+                }
+                cards
+            }
+        }
+
+    /** yt-dlp search prefix supported by a platform, if any. */
+    fun searchSourceFor(platform: Platform, query: String): String? = when (platform) {
+        Platform.BILIBILI -> "bilisearch12:$query"
+        else -> null
+    }
+
+    /** Real cards for a non-YouTube platform chip. */
+    suspend fun loadFeed(
+        context: Context,
+        platform: Platform,
+        limit: Int = 16
+    ): List<VideoCard> = when (platform) {
+        Platform.BILIBILI -> runCatching { bilibiliPopular(limit) }.getOrElse {
+            DiagnosticLog.error("bilibili popular", it)
+            YtDlpEngine.platformFeed(
+                context,
+                "https://www.bilibili.com/v/kichiku/mad",
+                limit,
+                "Bilibili"
+            )
+        }
+        else -> emptyList()
     }
 }

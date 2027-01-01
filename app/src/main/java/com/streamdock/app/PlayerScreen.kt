@@ -120,6 +120,7 @@ fun StreamDockPlayerScreen(
     var showSleepDialog by remember(player) { mutableStateOf(false) }
     var sleepMinutes by remember(player) { mutableStateOf<Int?>(null) }
     var playerError by remember(player) { mutableStateOf<String?>(null) }
+    var isLive by remember(player) { mutableStateOf(player.isCurrentMediaItemLive) }
     var seekProgress by remember(player) { mutableStateOf(0f) }
     var isSeeking by remember(player) { mutableStateOf(false) }
     var screenBrightness by remember(player) { mutableStateOf(0.65f) }
@@ -159,6 +160,7 @@ fun StreamDockPlayerScreen(
             durationMs = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
             progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             isPlaying = player.isPlaying
+            isLive = player.isCurrentMediaItemLive
             selectedSpeed = player.playbackParameters.speed
             selectedVolume = player.volume
             isLoopOn = player.repeatMode == Player.REPEAT_MODE_ONE
@@ -192,6 +194,10 @@ fun StreamDockPlayerScreen(
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(3.dp))
                             Row {
+                                if (isLive) {
+                                    BadgeTag("● LIVE")
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 BadgeTag(if (qualityOptions.isNotEmpty()) "${qualityOptions.first().formatLabel}" else "MEDIA3")
                                 Spacer(Modifier.width(6.dp))
                                 BadgeTag(artistName.ifBlank { "StreamDock" })
@@ -228,13 +234,13 @@ fun StreamDockPlayerScreen(
                         }
                         if (!isLocked) {
                             Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OverlayCircleButton(Icons.Default.Replay10, 42.dp) { player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0L)) }
+                                if (!isLive) OverlayCircleButton(Icons.Default.Replay10, 42.dp) { player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0L)) }
                                 Box(Modifier.size(58.dp).clip(CircleShape).background(StreamDockRed).clickable {
                                     if (player.isPlaying) player.pause() else player.play()
                                 }, contentAlignment = Alignment.Center) {
                                     Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(31.dp))
                                 }
-                                OverlayCircleButton(Icons.Default.Forward10, 42.dp) {
+                                if (!isLive) OverlayCircleButton(Icons.Default.Forward10, 42.dp) {
                                     val end = if (durationMs > 0L) durationMs else Long.MAX_VALUE
                                     player.seekTo((player.currentPosition + 10_000L).coerceAtMost(end))
                                 }
@@ -281,6 +287,7 @@ fun StreamDockPlayerScreen(
                         progress = if (isSeeking) seekProgress else progress,
                         positionMs = if (isSeeking) (seekProgress * durationMs).toLong() else positionMs,
                         durationMs = durationMs,
+                        isLive = isLive,
                         dark = true,
                         onScrub = { seekProgress = it; isSeeking = true },
                         onScrubFinished = { if (durationMs > 0L) player.seekTo((seekProgress * durationMs).toLong()); isSeeking = false }
@@ -321,7 +328,7 @@ fun StreamDockPlayerScreen(
                         }
                         ActionChipPill(Icons.Outlined.PictureInPictureAlt, "PIP") { enterPlayerPip(context) }
                         Spacer(Modifier.weight(1f))
-                        if (qualityOptions.isNotEmpty()) {
+                        if (qualityOptions.isNotEmpty() && !isLive) {
                             Button(onClick = onDownloadClick, colors = ButtonDefaults.buttonColors(containerColor = StreamDockRed),
                                 shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
                                 Icon(Icons.Default.Download, null, Modifier.size(17.dp))
@@ -367,6 +374,7 @@ fun StreamDockPlayerScreen(
                 progress = if (isSeeking) seekProgress else progress,
                 positionMs = if (isSeeking) (seekProgress * durationMs).toLong() else positionMs,
                 durationMs = durationMs,
+                isLive = isLive,
                 isPlaying = isPlaying,
                 isShuffleOn = isShuffleOn,
                 isLoopOn = isLoopOn,
@@ -470,6 +478,7 @@ private fun AudioPlayerLayout(
     progress: Float,
     positionMs: Long,
     durationMs: Long,
+    isLive: Boolean,
     isPlaying: Boolean,
     isShuffleOn: Boolean,
     isLoopOn: Boolean,
@@ -521,6 +530,7 @@ private fun AudioPlayerLayout(
             progress = progress,
             positionMs = positionMs,
             durationMs = durationMs,
+            isLive = isLive,
             dark = false,
             onScrub = onScrub,
             onScrubFinished = onScrubFinished
@@ -560,26 +570,40 @@ private fun TimelineControls(
     progress: Float,
     positionMs: Long,
     durationMs: Long,
+    isLive: Boolean,
     dark: Boolean,
     onScrub: (Float) -> Unit,
     onScrubFinished: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp)) {
-        Slider(
-            value = progress.coerceIn(0f, 1f),
-            onValueChange = onScrub,
-            onValueChangeFinished = onScrubFinished,
-            enabled = durationMs > 0L,
-            modifier = Modifier.height(26.dp),
-            colors = SliderDefaults.colors(
-                thumbColor = StreamDockRed,
-                activeTrackColor = StreamDockRed,
-                inactiveTrackColor = if (dark) Color.White.copy(alpha = 0.3f) else StreamDockBorderGray
+        if (isLive) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("● LIVE", color = StreamDockRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                TextButton(onClick = { player.seekToDefaultPosition(); player.play() }) {
+                    Text("Go live", color = if (dark) Color.White else StreamDockRed, fontSize = 12.sp)
+                }
+            }
+        } else {
+            Slider(
+                value = progress.coerceIn(0f, 1f),
+                onValueChange = onScrub,
+                onValueChangeFinished = onScrubFinished,
+                enabled = durationMs > 0L,
+                modifier = Modifier.height(26.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = StreamDockRed,
+                    activeTrackColor = StreamDockRed,
+                    inactiveTrackColor = if (dark) Color.White.copy(alpha = 0.3f) else StreamDockBorderGray
+                )
             )
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatPlayerTime(positionMs), color = if (dark) Color.LightGray else StreamDockTextMuted, fontSize = 11.sp)
-            Text(if (durationMs > 0L) formatPlayerTime(durationMs) else "LIVE", color = if (dark) Color.LightGray else StreamDockTextMuted, fontSize = 11.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatPlayerTime(positionMs), color = if (dark) Color.LightGray else StreamDockTextMuted, fontSize = 11.sp)
+                Text(if (durationMs > 0L) formatPlayerTime(durationMs) else "LIVE", color = if (dark) Color.LightGray else StreamDockTextMuted, fontSize = 11.sp)
+            }
         }
     }
 }

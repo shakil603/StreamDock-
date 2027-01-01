@@ -27,8 +27,8 @@ android {
         applicationId = "com.streamdock.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.2.2"
+        versionCode = 10
+        versionName = "1.3.0"
         // Native ABIs are chosen per product flavor below (arm64 /
         // armv7 / universal) instead of one fat APK containing every ABI.
     }
@@ -134,8 +134,11 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    // One native playback surface for downloaded audio/video and resolved streams.
+    // One native playback surface for downloaded audio/video, resolved streams
+    // and YouTube live HLS/DASH manifests.
     implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

@@ -18,10 +18,13 @@ import android.os.IBinder
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,51 +37,166 @@ import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Shared cancellation state. The UI flips [cancelRequested] directly
- * (and aborts the in-flight HTTP call) so cancelling works even when the
- * app is in the background, where starting a foreground service just to
- * deliver a "cancel" intent can be rejected on Android 12+.
- */
-object DownloadControl {
+/** User-tunable download performance settings (Me → Downloads). */
+object DownloadSettings {
+    private const val PREFS = "download_settings"
+    private const val KEY_CONCURRENT = "max_concurrent"
+    private const val KEY_CONNECTIONS = "connections_per_file"
 
     @Volatile
-    var cancelRequested: Boolean = false
+    private var concurrent = 3
 
     @Volatile
-    var activeCall: okhttp3.Call? = null
+    private var connections = 4
+
+    val concurrentDownloads: Int get() = concurrent
+    val connectionsPerFile: Int get() = connections
+
+    fun init(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        concurrent = prefs.getInt(KEY_CONCURRENT, 3).coerceIn(1, 4)
+        connections = prefs.getInt(KEY_CONNECTIONS, 4).coerceIn(1, 6)
+    }
+
+    fun setConcurrentDownloads(context: Context, value: Int) {
+        concurrent = value.coerceIn(1, 4)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_CONCURRENT, concurrent).apply()
+    }
+
+    fun setConnectionsPerFile(context: Context, value: Int) {
+        connections = value.coerceIn(1, 6)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_CONNECTIONS, connections).apply()
+    }
 }
 
 /**
- * Central state for downloads: the live download (observed by Compose) and
- * the persisted library of finished files.
+ * Per-job cancellation state: every download has its own flag and its own
+ * list of in-flight HTTP calls, so cancelling one file never affects the
+ * others. The UI flips the flag directly (and aborts the calls) so cancel
+ * works even when Android blocks background service starts.
+ */
+object DownloadControl {
+
+    class JobControl {
+        @Volatile
+        var cancelRequested: Boolean = false
+
+        @Volatile
+        private var calls: List<okhttp3.Call> = emptyList()
+
+        fun addCall(call: okhttp3.Call) {
+            synchronized(this) { calls = calls + call }
+        }
+
+        fun removeCall(call: okhttp3.Call) {
+            synchronized(this) { calls = calls - call }
+        }
+
+        fun cancel() {
+            cancelRequested = true
+            synchronized(this) { calls.toList() }.forEach { call ->
+                try {
+                    call.cancel()
+                } catch (e: Exception) {
+                    // Call already finished; the read-loop flag stops it.
+                }
+            }
+        }
+    }
+
+    private val jobs = ConcurrentHashMap<String, JobControl>()
+
+    fun register(id: String): JobControl {
+        val control = JobControl()
+        jobs[id] = control
+        return control
+    }
+
+    fun get(id: String): JobControl? = jobs[id]
+
+    fun unregister(id: String) {
+        jobs.remove(id)
+    }
+
+    fun cancel(id: String) {
+        jobs[id]?.cancel()
+    }
+
+    fun cancelAll() {
+        jobs.values.forEach { it.cancel() }
+    }
+
+    fun isCancelRequested(id: String): Boolean = jobs[id]?.cancelRequested ?: true
+}
+
+/**
+ * Central state for downloads: all live jobs (observed by Compose) and the
+ * persisted library of finished files.
  */
 object DownloadRepository {
 
-    private val _active = MutableStateFlow<ActiveDownload?>(null)
-    val active: StateFlow<ActiveDownload?> = _active.asStateFlow()
+    private val _downloads = MutableStateFlow<List<ActiveDownload>>(emptyList())
+    val downloads: StateFlow<List<ActiveDownload>> = _downloads.asStateFlow()
 
     private val _library = MutableStateFlow<List<LibraryItem>>(emptyList())
     val library: StateFlow<List<LibraryItem>> = _library.asStateFlow()
 
-    fun setActive(value: ActiveDownload?) {
-        _active.value = value
+    fun upsert(update: ActiveDownload) {
+        synchronized(this) {
+            val current = _downloads.value
+            val index = current.indexOfFirst { it.id == update.id }
+            val next = if (index >= 0) {
+                current.toMutableList().also { it[index] = update }
+            } else {
+                (current + update).takeLast(40)
+            }
+            _downloads.value = next
+        }
     }
 
-    fun dismissFinished() {
-        val current = _active.value ?: return
-        if (current.state == DlState.DONE ||
-            current.state == DlState.FAILED ||
-            current.state == DlState.CANCELLED
-        ) {
-            _active.value = null
+    fun dismissFinished(id: String? = null) {
+        synchronized(this) {
+            _downloads.value = _downloads.value.filterNot { item ->
+                val finished = item.state == DlState.DONE ||
+                    item.state == DlState.FAILED ||
+                    item.state == DlState.CANCELLED
+                finished && (id == null || item.id == id)
+            }
+        }
+    }
+
+    fun markCancelled(id: String) {
+        synchronized(this) {
+            _downloads.value = _downloads.value.map { item ->
+                if (item.id == id && (item.state == DlState.QUEUED || item.state == DlState.RUNNING || item.state == DlState.MERGING)) {
+                    item.copy(state = DlState.CANCELLED, message = "Download cancelled")
+                } else item
+            }
+        }
+    }
+
+    fun markAllCancelled() {
+        synchronized(this) {
+            _downloads.value = _downloads.value.map { item ->
+                if (item.state == DlState.QUEUED || item.state == DlState.RUNNING || item.state == DlState.MERGING) {
+                    item.copy(state = DlState.CANCELLED, message = "Download cancelled")
+                } else item
+            }
         }
     }
 
     fun enqueue(context: Context, request: DownloadRequestData) {
         val intent = Intent(context, DownloadService::class.java).apply {
             action = DownloadService.ACTION_START
+            putExtra(DownloadService.EXTRA_JOB_ID, request.id)
             putExtra(DownloadService.EXTRA_TITLE, request.title)
             putExtra(DownloadService.EXTRA_VIDEO_URL, request.videoUrl)
             request.audioUrl?.let { putExtra(DownloadService.EXTRA_AUDIO_URL, it) }
@@ -92,28 +210,22 @@ object DownloadRepository {
         ContextCompat.startForegroundService(context, intent)
     }
 
-    fun cancel(context: Context) {
-        // Direct flag + in-flight call abort: stops the download even
-        // when the app is backgrounded. The service intent below is only
-        // a best-effort wake-up so queued items are discarded promptly.
-        DownloadControl.cancelRequested = true
-        try {
-            DownloadControl.activeCall?.cancel()
-        } catch (e: Exception) {
-            // Call already finished; the read-loop flag check stops it.
-        }
+    /** Cancel one job by [id], or every active job when [id] is null. */
+    fun cancel(context: Context, id: String? = null) {
+        if (id != null) DownloadControl.cancel(id) else DownloadControl.cancelAll()
         val intent = Intent(context, DownloadService::class.java).apply {
             action = DownloadService.ACTION_CANCEL
+            if (id != null) putExtra(DownloadService.EXTRA_JOB_ID, id)
         }
         try {
             ContextCompat.startForegroundService(context, intent)
         } catch (e: Exception) {
             // Service already gone (or background start not allowed):
-            // the flag above still stops the download loop.
+            // the per-job flags above still stop the download loops.
         }
     }
 
-    fun isCancelRequested(): Boolean = DownloadControl.cancelRequested
+    fun isCancelRequested(id: String): Boolean = DownloadControl.isCancelRequested(id)
 
     fun addLibrary(context: Context, item: LibraryItem) {
         val updated = (listOf(item) + _library.value).take(200)
@@ -196,24 +308,18 @@ object DownloadRepository {
 }
 
 /**
- * Foreground service that performs downloads (including the on-device
- * audio+video merge) and posts progress notifications. Downloads run one
- * at a time from a simple in-process queue.
+ * Foreground service that downloads several files at the same time (up to
+ * [DownloadSettings.concurrentDownloads]) and uses multiple parallel HTTP
+ * range connections per file when the server supports byte ranges.
  */
 class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queue = ArrayDeque<DownloadRequestData>()
-    private var processing = false
-
-    // Cancellation lives in DownloadControl so the UI can set it directly,
-    // even from the background. This delegate keeps the call sites below
-    // reading naturally.
-    private var cancelRequested: Boolean
-        get() = DownloadControl.cancelRequested
-        set(value) {
-            DownloadControl.cancelRequested = value
-        }
+    private val pending = ConcurrentLinkedQueue<DownloadRequestData>()
+    private val runningJobs = AtomicInteger(0)
+    private val slotCounter = AtomicInteger(0)
+    private val jobSlots = ConcurrentHashMap<String, Int>()
+    private val lastNotifyMs = ConcurrentHashMap<String, Long>()
 
     private lateinit var notificationManager: NotificationManager
     private var foregroundStarted = false
@@ -222,6 +328,7 @@ class DownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        DownloadSettings.init(this)
         notificationManager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -232,9 +339,8 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Both start and cancel intents can come from startForegroundService().
-        // If going foreground fails (background-start restrictions on some
-        // OEM builds), log it and stop instead of crashing the service.
+        // If going foreground fails (OEM background-start restrictions),
+        // log it and stop instead of crashing the service.
         try {
             startForegroundIfNeeded()
         } catch (t: Throwable) {
@@ -244,35 +350,36 @@ class DownloadService : Service() {
         }
         when (intent?.action) {
             ACTION_CANCEL -> {
-                cancelRequested = true
-                // Cancel the active job and discard queued jobs so a later
-                // queued item cannot accidentally inherit this cancellation.
-                synchronized(queue) { queue.clear() }
-                // A cancel intent can arrive after the service was recreated.
-                // Do not leave a foreground service running with no job.
-                if (!synchronized(queue) { processing }) {
+                val id = intent.getStringExtra(EXTRA_JOB_ID)
+                if (id != null) {
+                    DownloadControl.cancel(id)
+                    pending.removeAll { it.id == id }
+                    DownloadRepository.markCancelled(id)
+                } else {
+                    DownloadControl.cancelAll()
+                    pending.clear()
+                    DownloadRepository.markAllCancelled()
+                }
+                if (runningJobs.get() == 0 && pending.isEmpty()) {
                     stopForegroundAndSelf(removeNotification = true)
                 }
             }
             else -> {
                 val request = intent?.let { parseRequest(it) }
                 if (request != null) {
-                    val shouldStart = synchronized(queue) {
-                        queue.addLast(request)
-                        if (!processing) {
-                            processing = true
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    if (shouldStart) {
-                        // A genuinely new processing cycle starts with a
-                        // clean cancellation flag.
-                        cancelRequested = false
-                        launchProcessingLoop()
-                    }
-                } else if (!synchronized(queue) { processing }) {
+                    pending.add(request)
+                    DownloadRepository.upsert(
+                        ActiveDownload(
+                            id = request.id,
+                            title = request.title,
+                            state = DlState.QUEUED,
+                            message = "Waiting…",
+                            displayName = Formatters.sanitizeFileName(request.title, request.ext),
+                            sourceUrl = request.referer ?: ""
+                        )
+                    )
+                    pumpPending()
+                } else if (runningJobs.get() == 0 && pending.isEmpty()) {
                     stopForegroundAndSelf(removeNotification = true)
                 }
             }
@@ -281,39 +388,47 @@ class DownloadService : Service() {
     }
 
     override fun onDestroy() {
-        cancelRequested = true
+        DownloadControl.cancelAll()
         foregroundStarted = false
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun launchProcessingLoop() {
-        // The `processing` flag is set under synchronized(queue) by
-        // onStartCommand before this runs; the queue itself is only
-        // touched inside synchronized(queue) blocks.
+    private fun tryAcquireSlot(): Boolean {
+        val max = DownloadSettings.concurrentDownloads
+        while (true) {
+            val current = runningJobs.get()
+            if (current >= max) return false
+            if (runningJobs.compareAndSet(current, current + 1)) return true
+        }
+    }
+
+    private fun pumpPending() {
+        while (true) {
+            if (pending.peek() == null || !tryAcquireSlot()) break
+            val request = pending.poll() ?: break
+            launchJob(request)
+        }
+        if (runningJobs.get() == 0 && pending.isEmpty()) {
+            // DETACH keeps the final per-file notifications visible.
+            stopForegroundAndSelf(removeNotification = false)
+        }
+    }
+
+    private fun launchJob(request: DownloadRequestData) {
+        val control = DownloadControl.register(request.id)
+        val slot = slotCounter.getAndIncrement() % 8
+        jobSlots[request.id] = slot
         scope.launch {
             try {
-                while (true) {
-                    val request = synchronized(queue) {
-                        if (queue.isEmpty()) null else queue.removeFirst()
-                    } ?: break
-                    runOne(request)
-                }
+                runOne(request, control, slot)
+            } catch (t: Throwable) {
+                DiagnosticLog.error("download job", t)
             } finally {
-                val hasPending = synchronized(queue) {
-                    if (queue.isNotEmpty()) {
-                        true
-                    } else {
-                        processing = false
-                        false
-                    }
-                }
-                if (hasPending) {
-                    launchProcessingLoop()
-                } else {
-                    // DETACH keeps the final "Download complete" notification.
-                    stopForegroundAndSelf(removeNotification = false)
-                }
+                DownloadControl.unregister(request.id)
+                jobSlots.remove(request.id)
+                runningJobs.decrementAndGet()
+                pumpPending()
             }
         }
     }
@@ -326,6 +441,8 @@ class DownloadService : Service() {
             OptionKind.DIRECT
         }
         return DownloadRequestData(
+            id = intent.getStringExtra(EXTRA_JOB_ID)?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString(),
             title = intent.getStringExtra(EXTRA_TITLE) ?: "Download",
             videoUrl = url,
             audioUrl = intent.getStringExtra(EXTRA_AUDIO_URL),
@@ -338,21 +455,14 @@ class DownloadService : Service() {
         )
     }
 
-    private fun runOne(request: DownloadRequestData) {
-        // Consume any stale cancel request (e.g. pressed for the previous
-        // download) so this download does not cancel itself instantly.
-        // A cancel pressed later still works: it also aborts the HTTP call.
-        cancelRequested = false
+    private suspend fun runOne(request: DownloadRequestData, control: JobControl, slot: Int) {
         val isAudio = request.kind == OptionKind.AUDIO || request.mime.startsWith("audio/")
         val displayName = Formatters.sanitizeFileName(request.title, request.ext)
-        // Every file — video or audio — lands in the same app-named
-        // folder on shared storage: StreamDock/
         val saveDirLabel = "StreamDock"
-
         var createdUri: Uri? = null
-        var lastNotifyMs = 0L
+        var highestProgress = 0f
 
-        fun publishProgress(
+        fun postProgress(
             bytes: Long,
             total: Long,
             speed: Long,
@@ -360,13 +470,16 @@ class DownloadService : Service() {
             state: DlState = DlState.RUNNING,
             message: String = "Downloading…"
         ) {
-            val fraction = when {
+            val rawFraction = when {
                 progressOverride >= 0f -> progressOverride
                 total > 0L -> (bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                 else -> -1f
             }
-            DownloadRepository.setActive(
+            if (rawFraction >= 0f) highestProgress = maxOf(highestProgress, rawFraction)
+            val fraction = if (state == DlState.RUNNING && rawFraction >= 0f) highestProgress else rawFraction
+            DownloadRepository.upsert(
                 ActiveDownload(
+                    id = request.id,
                     title = request.title,
                     state = state,
                     progress = fraction,
@@ -379,10 +492,9 @@ class DownloadService : Service() {
                 )
             )
             val now = System.currentTimeMillis()
-            if (now - lastNotifyMs > 400L) {
-                lastNotifyMs = now
-                // formatBytes(0) is "Unknown size"; never show that as a
-                // downloaded amount in the notification.
+            val last = lastNotifyMs[request.id] ?: 0L
+            if (state != DlState.RUNNING || now - last > 400L) {
+                lastNotifyMs[request.id] = now
                 val sizeText = when {
                     bytes > 0L && total > 0L ->
                         "${Formatters.formatBytes(bytes)} of ${Formatters.formatBytes(total)}"
@@ -391,20 +503,20 @@ class DownloadService : Service() {
                     else -> ""
                 }
                 val speedText = Formatters.formatSpeed(speed)
-                notificationManager.notify(
-                    NOTIFICATION_ID,
-                    buildNotification(
-                        title = request.title.take(60),
-                        text = listOfNotNull(
-                            message.takeIf { state != DlState.RUNNING },
-                            sizeText.takeIf { it.isNotBlank() },
-                            speedText.takeIf { it.isNotBlank() }
-                        ).joinToString(" • "),
-                        progress = fraction,
-                        ongoing = true
-                    )
+                postJobNotification(
+                    request = request,
+                    slot = slot,
+                    state = state,
+                    progress = fraction,
+                    text = listOfNotNull(
+                        message.takeIf { state != DlState.RUNNING },
+                        sizeText.takeIf { it.isNotBlank() },
+                        speedText.takeIf { it.isNotBlank() }
+                    ).joinToString(" • "),
+                    ongoing = state == DlState.RUNNING || state == DlState.MERGING
                 )
             }
+            updateSummaryNotification()
         }
 
         fun finishWith(
@@ -420,13 +532,15 @@ class DownloadService : Service() {
                     "Saved (${Formatters.formatBytes(sizeBytes)}): ${request.title.take(60)}"
                 )
             }
-            DownloadRepository.setActive(
+            DownloadRepository.upsert(
                 ActiveDownload(
+                    id = request.id,
                     title = request.title,
                     state = state,
                     progress = if (state == DlState.DONE) 1f else -1f,
                     downloadedBytes = sizeBytes,
                     totalBytes = sizeBytes,
+                    speedBytesPerSec = 0L,
                     message = message,
                     savedUri = uri?.toString(),
                     savedMime = request.mime,
@@ -450,30 +564,30 @@ class DownloadService : Service() {
                     )
                 )
             }
-            notificationManager.notify(
-                NOTIFICATION_ID,
-                buildNotification(
-                    title = request.title.take(60),
-                    text = message,
-                    progress = if (state == DlState.DONE) 1f else -1f,
-                    ongoing = false
-                )
+            postJobNotification(
+                request = request,
+                slot = slot,
+                state = state,
+                progress = if (state == DlState.DONE) 1f else -1f,
+                text = message,
+                ongoing = false
             )
+            updateSummaryNotification()
         }
 
-        DownloadRepository.setActive(
-            ActiveDownload(
-                title = request.title,
-                displayName = displayName,
-                message = "Downloading…",
-                sourceUrl = request.referer ?: ""
-            )
-        )
+        if (control.cancelRequested) {
+            finishWith(DlState.CANCELLED, "Download cancelled", null, 0L, "")
+            return
+        }
+        postProgress(0L, -1L, 0L, message = "Downloading…")
 
         try {
+            if (request.kind == OptionKind.LIVE) {
+                throw IOException("Live streams can be played in StreamDock but can't be saved as a single file.")
+            }
             if (request.kind == OptionKind.MERGED) {
-                val outcome = downloadMerged(request, displayName) { bytes, total, speed, override ->
-                    publishProgress(bytes, total, speed, override)
+                val outcome = downloadMerged(request, displayName, control) { bytes, total, speed, override ->
+                    postProgress(bytes, total, speed, override)
                 }
                 createdUri = outcome.uri
                 finishWith(
@@ -488,12 +602,12 @@ class DownloadService : Service() {
                     ?: throw IOException("Could not create the destination file")
                 createdUri = created.uri
                 val downloaded = created.stream.use { out ->
-                    streamTo(request.videoUrl, request.referer, out) { bytes, total, speed ->
-                        publishProgress(bytes, total, speed)
+                    streamTo(request.videoUrl, request.referer, out, control) { bytes, total, speed ->
+                        postProgress(bytes, total, speed)
                     }
                 }
-                if (cancelRequested) {
-                    throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
+                if (control.cancelRequested) {
+                    throw CancellationException("Cancelled")
                 }
                 MediaSaver.publish(this, created.uri)
                 finishWith(
@@ -504,21 +618,15 @@ class DownloadService : Service() {
                     note = ""
                 )
             }
-        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+        } catch (e: CancellationException) {
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
             DiagnosticLog.log("download", "Cancelled: ${request.title.take(60)}")
             finishWith(DlState.CANCELLED, "Download cancelled", null, 0L, "")
         } catch (t: Throwable) {
-            // Catching Throwable (not just Exception) matters: an Error
-            // from the HTTP/muxer/native layers must be reported as a
-            // failed download, not escape the service coroutine and kill
-            // the process (and the whole queue) with it.
+            // Catch Throwable so a native/HTTP Error becomes a failed job
+            // instead of killing the whole service (and other active jobs).
             createdUri?.let { MediaSaver.delete(this, it.toString()) }
-            if (cancelRequested) {
-                // User pressed Cancel. OkHttp abort surfaces as
-                // IOException("Canceled"), not CancellationException -
-                // without this check a user-cancelled download wrongly
-                // showed as FAILED.
+            if (control.cancelRequested) {
                 DiagnosticLog.log("download", "Cancelled: ${request.title.take(60)}")
                 finishWith(DlState.CANCELLED, "Download cancelled", null, 0L, "")
             } else {
@@ -538,12 +646,13 @@ class DownloadService : Service() {
 
     private data class MergedOutcome(val uri: Uri, val sizeBytes: Long, val note: String)
 
-    private fun downloadMerged(
+    private suspend fun downloadMerged(
         request: DownloadRequestData,
         displayName: String,
+        control: JobControl,
         onProgress: (bytes: Long, total: Long, speed: Long, progressOverride: Float) -> Unit
     ): MergedOutcome {
-        val stamp = System.currentTimeMillis()
+        val stamp = System.nanoTime()
         val tmpDir = File(cacheDir, "dl_tmp").apply { mkdirs() }
         val videoTmp = File(tmpDir, "video_$stamp.${request.ext}")
         val audioTmp = File(tmpDir, "audio_$stamp.m4a")
@@ -553,26 +662,37 @@ class DownloadService : Service() {
         var createdUri: Uri? = null
 
         try {
-            FileOutputStream(videoTmp).use { out ->
-                streamTo(request.videoUrl, request.referer, out) { bytes, total, speed ->
-                    val frac = if (total > 0L) bytes.toFloat() / total.toFloat() else 0f
-                    onProgress(bytes, total, speed, frac * 0.8f)
+            // Both tracks download at the same time; each one also uses
+            // parallel range connections when the CDN allows it.
+            coroutineScope {
+                val videoJob = async(Dispatchers.IO) {
+                    FileOutputStream(videoTmp).use { out ->
+                        streamTo(request.videoUrl, request.referer, out, control) { bytes, total, speed ->
+                            val frac = if (total > 0L) bytes.toFloat() / total.toFloat() else 0f
+                            onProgress(bytes, total, speed, frac * 0.8f)
+                        }
+                    }
                 }
-            }
-            val audioUrl = request.audioUrl ?: throw IOException("Missing audio track for merging")
-            FileOutputStream(audioTmp).use { out ->
-                streamTo(audioUrl, request.referer, out) { bytes, total, speed ->
-                    val frac = if (total > 0L) bytes.toFloat() / total.toFloat() else 0f
-                    onProgress(bytes, total, speed, 0.8f + frac * 0.15f)
+                val audioUrl = request.audioUrl ?: throw IOException("Missing audio track for merging")
+                val audioJob = async(Dispatchers.IO) {
+                    FileOutputStream(audioTmp).use { out ->
+                        streamTo(audioUrl, request.referer, out, control) { bytes, total, speed ->
+                            val frac = if (total > 0L) bytes.toFloat() / total.toFloat() else 0f
+                            onProgress(bytes, total, speed, 0.8f + frac * 0.15f)
+                        }
+                    }
                 }
+                videoJob.await()
+                audioJob.await()
             }
 
-            DownloadRepository.setActive(
-                DownloadRepository.active.value?.copy(
+            DownloadRepository.upsert(
+                DownloadRepository.downloads.value.firstOrNull { it.id == request.id }?.copy(
                     state = DlState.MERGING,
                     progress = 0.95f,
                     message = "Merging audio + video…"
                 ) ?: ActiveDownload(
+                    id = request.id,
                     title = request.title,
                     state = DlState.MERGING,
                     progress = 0.95f,
@@ -582,15 +702,15 @@ class DownloadService : Service() {
                 )
             )
 
-            if (cancelRequested) {
-                throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
+            if (control.cancelRequested) {
+                throw CancellationException("Cancelled")
             }
             if (!TrackMuxer.merge(
                     videoTmp,
                     audioTmp,
                     mergedTmp,
                     webmOutput = mergedExt == "webm",
-                    isCancelled = { cancelRequested }
+                    isCancelled = { control.cancelRequested }
                 )
             ) {
                 throw IOException(
@@ -608,12 +728,12 @@ class DownloadService : Service() {
 
             val size = created.stream.use { out ->
                 mergedTmp.inputStream().use { input ->
-                    input.copyTo(out)
+                    input.copyTo(out, 256 * 1024)
                 }
                 mergedTmp.length()
             }
-            if (cancelRequested) {
-                throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
+            if (control.cancelRequested) {
+                throw CancellationException("Cancelled")
             }
             MediaSaver.publish(this, created.uri)
             return MergedOutcome(created.uri, size, "")
@@ -627,11 +747,235 @@ class DownloadService : Service() {
         }
     }
 
-    /** Streams [url] into [dest], reporting progress. Throws on cancel/error. */
-    private fun streamTo(
+    /**
+     * Streams [url] into [dest] as fast as the server allows.
+     *
+     * Servers that advertise byte-range support get [DownloadSettings.connectionsPerFile]
+     * parallel range requests (with retries), which is dramatically faster than
+     * a single throttled TCP connection on YouTube/CDN downloads. Range mode
+     * only writes to [dest] once every chunk succeeded, so a failed range
+     * request cleanly falls back to a single sequential stream.
+     */
+    private suspend fun streamTo(
         url: String,
         referer: String?,
         dest: OutputStream,
+        control: JobControl,
+        onProgress: (downloaded: Long, total: Long, speedBytesPerSec: Long) -> Unit
+    ): Long {
+        if (control.cancelRequested) throw CancellationException("Cancelled")
+        val probe = probeRange(url, referer, control)
+        val total = probe?.first ?: -1L
+        val connections = DownloadSettings.connectionsPerFile
+        if (probe?.second == true && total >= 2L * 1024 * 1024L && connections > 1) {
+            try {
+                return downloadParallel(url, referer, dest, total, connections, control, onProgress)
+            } catch (t: Throwable) {
+                if (control.cancelRequested || t is CancellationException) throw t
+                DiagnosticLog.error("parallel range download fallback", t)
+            }
+        }
+        return downloadSequential(url, referer, dest, total, control, onProgress)
+    }
+
+    /** Returns (total bytes, server supports byte ranges), or null when unknown. */
+    private fun probeRange(
+        url: String,
+        referer: String?,
+        control: JobControl
+    ): Pair<Long, Boolean>? {
+        fun baseBuilder() = okhttp3.Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpClients.USER_AGENT)
+            .apply { referer?.let { header("Referer", it) } }
+
+        val headCall = HttpClients.downloadClient.newCall(baseBuilder().head().build())
+        control.addCall(headCall)
+        try {
+            headCall.execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val len = resp.body?.contentLength() ?: -1L
+                    val ranges = resp.header("Accept-Ranges")
+                        ?.lowercase(Locale.US)?.contains("bytes") == true
+                    if (len > 0L) return len to ranges
+                }
+            }
+        } catch (t: Throwable) {
+            if (control.cancelRequested) throw CancellationException("Cancelled")
+            DiagnosticLog.log("range probe", "HEAD failed: ${t.javaClass.simpleName}")
+        } finally {
+            control.removeCall(headCall)
+            try { headCall.cancel() } catch (e: Exception) { }
+        }
+
+        // Some CDNs reject HEAD; a 1-byte GET with Range discovers both
+        // range support and the full file size from Content-Range.
+        val rangeCall = HttpClients.downloadClient
+            .newCall(baseBuilder().header("Range", "bytes=0-0").build())
+        control.addCall(rangeCall)
+        try {
+            rangeCall.execute().use { resp ->
+                if (resp.code == 206) {
+                    val total = resp.header("Content-Range")
+                        ?.substringAfter('/')?.trim()?.toLongOrNull() ?: -1L
+                    if (total > 0L) return total to true
+                }
+            }
+        } catch (t: Throwable) {
+            if (control.cancelRequested) throw CancellationException("Cancelled")
+            DiagnosticLog.log("range probe", "Range GET failed: ${t.javaClass.simpleName}")
+        } finally {
+            control.removeCall(rangeCall)
+            try { rangeCall.cancel() } catch (e: Exception) { }
+        }
+        return null
+    }
+
+    private suspend fun downloadParallel(
+        url: String,
+        referer: String?,
+        dest: OutputStream,
+        total: Long,
+        requestedConnections: Int,
+        control: JobControl,
+        onProgress: (Long, Long, Long) -> Unit
+    ): Long {
+        val count = minOf(
+            requestedConnections,
+            maxOf(1L, total / (1024L * 1024L)).toInt()
+        ).coerceAtLeast(1)
+        val chunkSize = (total + count - 1L) / count
+        val tmpDir = File(cacheDir, "chunks_${System.nanoTime()}").apply { mkdirs() }
+        val downloaded = AtomicLong(0L)
+        val reportLock = Any()
+        var lastReportMs = System.currentTimeMillis()
+        var lastReportBytes = 0L
+
+        fun report() {
+            synchronized(reportLock) {
+                val now = System.currentTimeMillis()
+                val bytes = downloaded.get()
+                val elapsed = now - lastReportMs
+                if (elapsed >= 180L) {
+                    val speed = (bytes - lastReportBytes) * 1000L / elapsed
+                    lastReportMs = now
+                    lastReportBytes = bytes
+                    onProgress(bytes, total, speed)
+                }
+            }
+        }
+
+        try {
+            coroutineScope {
+                val tasks = (0 until count).map { index ->
+                    val start = index * chunkSize
+                    val end = minOf(total - 1L, start + chunkSize - 1L)
+                    async(Dispatchers.IO) {
+                        if (start > end) return@async
+                        val chunkFile = File(tmpDir, "part_$index")
+                        downloadChunk(url, referer, start, end, chunkFile, downloaded, { report() }, control)
+                    }
+                }
+                tasks.forEach { it.await() }
+            }
+            if (control.cancelRequested) throw CancellationException("Cancelled")
+            val buf = ByteArray(256 * 1024)
+            var copied = 0L
+            val parts = tmpDir.listFiles()
+                ?.sortedBy { it.name.substringAfter("part_").toIntOrNull() ?: 0 }
+                ?: emptyList()
+            for (file in parts) {
+                file.inputStream().use { input ->
+                    while (true) {
+                        if (control.cancelRequested) throw CancellationException("Cancelled")
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        dest.write(buf, 0, n)
+                        copied += n
+                    }
+                }
+            }
+            onProgress(copied, total, 0L)
+            return copied
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    private fun downloadChunk(
+        url: String,
+        referer: String?,
+        start: Long,
+        end: Long,
+        destFile: File,
+        downloaded: AtomicLong,
+        onTick: () -> Unit,
+        control: JobControl
+    ) {
+        val expected = end - start + 1L
+        var attempt = 0
+        while (true) {
+            if (control.cancelRequested) throw CancellationException("Cancelled")
+            attempt++
+            val builder = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", HttpClients.USER_AGENT)
+                .header("Range", "bytes=$start-$end")
+                .apply { referer?.let { header("Referer", it) } }
+            val call = HttpClients.downloadClient.newCall(builder.build())
+            control.addCall(call)
+            try {
+                call.execute().use { resp ->
+                    if (resp.code != 206) {
+                        throw IOException("Server returned HTTP ${resp.code} for range $start-$end")
+                    }
+                    val body = resp.body ?: throw IOException("Empty range response")
+                    val buffer = ByteArray(256 * 1024)
+                    var written = 0L
+                    var lastTick = System.currentTimeMillis()
+                    FileOutputStream(destFile).use { out ->
+                        body.byteStream().use { input ->
+                            while (true) {
+                                if (control.cancelRequested) throw CancellationException("Cancelled")
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                if (read > 0) {
+                                    out.write(buffer, 0, read)
+                                    written += read
+                                    downloaded.addAndGet(read.toLong())
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastTick >= 180L) {
+                                    lastTick = now
+                                    onTick()
+                                }
+                            }
+                        }
+                    }
+                    if (written != expected) {
+                        throw IOException("Incomplete range ($written of $expected bytes)")
+                    }
+                    onTick()
+                    return
+                }
+            } catch (t: Throwable) {
+                if (control.cancelRequested || t is CancellationException) throw t
+                downloaded.addAndGet(-destFile.length().coerceAtMost(expected))
+                destFile.delete()
+                if (t is IOException && attempt < 3) continue
+                throw t
+            } finally {
+                control.removeCall(call)
+            }
+        }
+    }
+
+    private fun downloadSequential(
+        url: String,
+        referer: String?,
+        knownTotal: Long,
+        dest: OutputStream,
+        control: JobControl,
         onProgress: (downloaded: Long, total: Long, speedBytesPerSec: Long) -> Unit
     ): Long {
         val builder = okhttp3.Request.Builder()
@@ -640,84 +984,126 @@ class DownloadService : Service() {
         referer?.let { builder.header("Referer", it) }
 
         val call = HttpClients.downloadClient.newCall(builder.build())
-        DownloadControl.activeCall = call
+        control.addCall(call)
         try {
-        call.execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Server returned HTTP ${resp.code}")
-            }
-            // An expired signed URL often returns an HTML error page with
-            // HTTP 200; never save that as if it were the media file.
-            val contentType = resp.header("Content-Type")?.lowercase(Locale.US) ?: ""
-            if (contentType.startsWith("text/html")) {
-                throw IOException(
-                    "The server sent a webpage instead of the media file. " +
-                        "The link may have expired - resolve it again and retry."
-                )
-            }
-            val body = resp.body ?: throw IOException("Empty response from the server")
-            val total = body.contentLength()
-            var downloaded = 0L
-            var lastUiMs = 0L
-            var lastBytes = 0L
-            var lastTimeMs = System.currentTimeMillis()
-            var speed = 0L
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("Server returned HTTP ${resp.code}")
+                }
+                // An expired signed URL often returns an HTML error page
+                // with HTTP 200; never save that as if it were the media file.
+                val contentType = resp.header("Content-Type")?.lowercase(Locale.US) ?: ""
+                if (contentType.startsWith("text/html")) {
+                    throw IOException(
+                        "The server sent a webpage instead of the media file. " +
+                            "The link may have expired - resolve it again and retry."
+                    )
+                }
+                val body = resp.body ?: throw IOException("Empty response from the server")
+                val total = if (knownTotal > 0L) knownTotal else body.contentLength()
+                var downloaded = 0L
+                var lastUiMs = 0L
+                var lastBytes = 0L
+                var lastTimeMs = System.currentTimeMillis()
+                var speed = 0L
 
-            body.byteStream().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    if (cancelRequested) {
-                        throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
-                    }
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    if (read > 0) {
-                        dest.write(buffer, 0, read)
-                        downloaded += read
-                    }
-                    val now = System.currentTimeMillis()
-                    if (now - lastUiMs > 200L) {
-                        val deltaMs = now - lastTimeMs
-                        if (deltaMs > 0L) {
-                            speed = (downloaded - lastBytes) * 1000L / deltaMs
-                            lastBytes = downloaded
-                            lastTimeMs = now
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        if (control.cancelRequested) {
+                            throw CancellationException("Cancelled")
                         }
-                        onProgress(downloaded, total, speed)
-                        lastUiMs = now
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (read > 0) {
+                            dest.write(buffer, 0, read)
+                            downloaded += read
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiMs > 200L) {
+                            val deltaMs = now - lastTimeMs
+                            if (deltaMs > 0L) {
+                                speed = (downloaded - lastBytes) * 1000L / deltaMs
+                                lastBytes = downloaded
+                                lastTimeMs = now
+                            }
+                            onProgress(downloaded, total, speed)
+                            lastUiMs = now
+                        }
                     }
                 }
+                if (control.cancelRequested) {
+                    throw CancellationException("Cancelled")
+                }
+                onProgress(downloaded, total, speed)
+                return downloaded
             }
-            if (cancelRequested) {
-                throw kotlin.coroutines.cancellation.CancellationException("Cancelled")
-            }
-            onProgress(downloaded, total, speed)
-            return downloaded
-        }
         } finally {
-            if (DownloadControl.activeCall === call) {
-                DownloadControl.activeCall = null
-            }
+            control.removeCall(call)
         }
+    }
+
+    private fun postJobNotification(
+        request: DownloadRequestData,
+        slot: Int,
+        state: DlState,
+        progress: Float,
+        text: String,
+        ongoing: Boolean
+    ) {
+        notificationManager.notify(
+            NOTIFICATION_ID + 1 + slot,
+            buildNotification(
+                title = request.title.take(60),
+                text = text,
+                progress = progress,
+                ongoing = ongoing,
+                autoDismiss = !ongoing
+            )
+        )
+    }
+
+    private fun updateSummaryNotification() {
+        if (!foregroundStarted) return
+        val active = DownloadRepository.downloads.value.filter {
+            it.state == DlState.RUNNING || it.state == DlState.MERGING || it.state == DlState.QUEUED
+        }
+        val speed = active.sumOf { it.speedBytesPerSec.coerceAtLeast(0L) }
+        val text = when {
+            active.isEmpty() -> "All downloads finished"
+            active.size == 1 -> listOfNotNull(
+                active.first().title.take(50).ifBlank { "Downloading…" },
+                Formatters.formatSpeed(speed).takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+            else -> "${active.size} downloads • ${Formatters.formatSpeed(speed)}"
+        }
+        notificationManager.notify(
+            NOTIFICATION_ID,
+            buildNotification("StreamDock", text, -1f, ongoing = true)
+        )
     }
 
     private fun buildNotification(
         title: String,
         text: String,
         progress: Float,
-        ongoing: Boolean
-    ) = NotificationCompat.Builder(this, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_stat_download)
-        .setContentTitle(title)
-        .setContentText(text)
-        .setOngoing(ongoing)
-        .setOnlyAlertOnce(true)
-        .setProgress(
-            100,
-            if (progress >= 0f) (progress * 100f).toInt().coerceIn(0, 100) else 0,
-            progress < 0f
-        )
-        .build()
+        ongoing: Boolean,
+        autoDismiss: Boolean = false
+    ): android.app.Notification {
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(ongoing)
+            .setOnlyAlertOnce(true)
+            .setProgress(
+                100,
+                if (progress >= 0f) (progress * 100f).toInt().coerceIn(0, 100) else 0,
+                progress < 0f
+            )
+        if (autoDismiss) builder.setAutoCancel(true).setTimeoutAfter(10_000L)
+        return builder.build()
+    }
 
     private fun startForegroundIfNeeded() {
         if (foregroundStarted) return
@@ -743,7 +1129,14 @@ class DownloadService : Service() {
     }
 
     private fun startForegroundCompat(notification: android.app.Notification) {
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            )
+        } else if (Build.VERSION.SDK_INT >= 29) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -757,6 +1150,7 @@ class DownloadService : Service() {
     companion object {
         const val ACTION_START = "com.streamdock.app.action.START_DOWNLOAD"
         const val ACTION_CANCEL = "com.streamdock.app.action.CANCEL_DOWNLOAD"
+        const val EXTRA_JOB_ID = "extra_job_id"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_VIDEO_URL = "extra_video_url"
         const val EXTRA_AUDIO_URL = "extra_audio_url"

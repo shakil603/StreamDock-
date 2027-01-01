@@ -43,8 +43,18 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
 
 ## ফিচার
 
-- **Home** — সার্চ বার, প্ল্যাটফর্ম চিপস এবং NewPipe থেকে আসা real YouTube
-  trending cards.
+- **Home** — YouTube-স্টাইল হোম: স্টিকি সার্চ বার, All / প্ল্যাটফর্ম চিপস,
+  For you / Music / Gaming / LIVE ক্যাটাগরি, বড় 16:9 ভিডিও কার্ড এবং
+  NewPipe + yt-dlp থেকে আসা real মাল্টি-প্ল্যাটফর্ম ফিড (YouTube trending,
+  Bilibili popular, মাল্টি-প্ল্যাটফর্ম সার্চ)। কোনো ডেমি/ফেক কার্ড নেই।
+- **দ্রুত ডাউনলোড ও একসাথে একাধিক ফাইল** — একসাথে ১–৪টি ফাইল (ডিফল্ট ৩)
+  ডাউনলোড হয়; প্রতিটি ফাইলে সার্ভার সমর্থন করলে ১–৬টি平行的 HTTP range
+  connection (ডিফল্ট ৪) ব্যবহার হয়, merging-এ ভিডিও ও অডিও একসাথে ডাউনলোড
+  হয়। Me → Download speed থেকে সেটিংস বদলানো যায়। প্রতিটি ফাইলের আলাদা
+  progress, cancel ও notification আছে।
+- **YouTube লাইভ ভিডিও / অডিও** — লাইভ HLS/DASH ম্যানিফেস্ট (NewPipe-এর
+  HLS URL অথবা yt-dlp fallback) সরাসরি Media3 ExoPlayer-এ প্লে হয়;
+  LIVE ব্যাজ, Go live বাটন এবং লাইভ অডিও-মোডসহ।
 - **YouTube search** — keyword search **NewPipeExtractor** দিয়ে (web API
   fallback নেই). YouTube লিংক resolve-এ NewPipe আগে চেষ্টা করে; কোনো stream
   না পেলে bundled **yt-dlp** fallback ব্যবহার হয় এবং detail sheet-এ
@@ -97,10 +107,12 @@ Secrets থাকলে ওয়ার্কফ্লো সেগুলো ব
   NewPipe request blocked হলে অ্যাপে error দেখাবে এবং **Copy error report**
   দিয়ে report copied যাবে. লিংক extraction-এ NewPipe ব্যর্থ হলে yt-dlp
   fallback চেষ্টা করে; দুটোই ব্যর্থ হলে আসল দুটো কারণসহ error দেখায়.
-- Home ও Trending স্ক্রিনের cards real NewPipe data থেকে আসে; fixed demo
-  content নেই. YouTube ছাড়া অন্য platform chip সিলেক্ট করলে YouTube feed
-  দেখানো হয় না — সেখানে "Paste a link" panel দেখায়, কারণ ওই platform
-  গুলোতে keyword search হয় না (link থেকেই download হয়).
+- Home ও Trending স্ক্রিনের cards সব real source থেকে আসে (NewPipeExtractor,
+  Bilibili public popular API, yt-dlp flat extraction); fixed demo content নেই.
+  Facebook / Instagram / TikTok / X-এর মতো প্ল্যাটফর্মে anonymous keyword
+  search বা public feed না থাকলে সেখানে "Paste a link" panel দেখায় — ওই
+  প্ল্যাটফর্মগুলোর লিংক pasted করেই ডাউনলোড/প্লে হয়. Bilibili-এ popular
+  feed এবং keyword search দুটোই কাজ করে.
 - CI-তে একটা non-blocking **extractor smoke test** আছে
   (`ExtractorSmokeTest`, bug-report-এর ঠিক ওই ভিডিওর ওপর live check);
   YouTube extractor ভাঙলে Actions log-এ সবার আগে ধরা পড়বে

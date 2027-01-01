@@ -353,6 +353,12 @@ fun BilibiliMark(modifier: Modifier = Modifier, tint: Color = SDColors.BilibiliP
 fun PlatformMark(platform: Platform, selected: Boolean, modifier: Modifier = Modifier) {
     Box(modifier) {
         when (platform) {
+            Platform.ALL -> DownloadIcon(
+                if (selected) Color.White else SDColors.BrandRed,
+                Modifier.fillMaxSize(),
+                bold = true
+            )
+
             Platform.YOUTUBE -> YouTubeMark(
                 modifier = Modifier.fillMaxSize(),
                 background = if (selected) Color.White else SDColors.BrandRed,
