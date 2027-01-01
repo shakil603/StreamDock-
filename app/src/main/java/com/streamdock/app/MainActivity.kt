@@ -216,6 +216,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
     var showReportSheet by remember { mutableStateOf(false) }
     var showSitesSheet by remember { mutableStateOf(false) }
     var showSearchSettings by remember { mutableStateOf(false) }
+    var showBrowser by remember { mutableStateOf(false) }
     // Library item currently playing in the in-app player dialog.
     var playingItem by remember { mutableStateOf<LibraryItem?>(null) }
     // Video card currently previewed in the shared native Media3 player.
@@ -600,6 +601,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         feedError = feedError,
                         onRetryFeed = { feedReloadKey++ },
                         onRetryOtherFeed = { loadOtherFeed() },
+                        onOpenBrowse = { showBrowser = true },
                         onCopyFeedError = {
                             ProblemReport.copy(
                                 context,
@@ -685,6 +687,7 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
                         onReportProblem = { showReportSheet = true },
                         onOpenSearchSettings = { showSearchSettings = true },
                         onOpenSupportedSites = { showSitesSheet = true },
+                        onOpenBrowser = { showBrowser = true },
                         onClearLibrary = {
                             DownloadRepository.clearLibrary(context)
                             showMessage("Library cleared")
@@ -775,6 +778,10 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
 
         if (showSearchSettings) {
             SearchEnginesSheet(onDismiss = { showSearchSettings = false })
+        }
+
+        if (showBrowser) {
+            BrowserDialog(onDismiss = { showBrowser = false })
         }
 
         if (showSitesSheet) {

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -63,6 +64,7 @@ fun HomeScreen(
     feedError: String?,
     onRetryFeed: () -> Unit,
     onRetryOtherFeed: () -> Unit,
+    onOpenBrowse: () -> Unit,
     onCopyFeedError: () -> Unit,
     onPlatformSelect: (Platform) -> Unit,
     onCategorySelect: (String) -> Unit,
@@ -133,6 +135,12 @@ fun HomeScreen(
                 onSubmit = { onSubmitSearch(query) },
                 modifier = Modifier.weight(1f)
             )
+            TextButton(
+                onClick = onOpenBrowse,
+                contentPadding = PaddingValues(horizontal = 5.dp)
+            ) {
+                Text("Browse", color = SDColors.BrandRed, fontSize = 12.sp)
+            }
         }
 
         Spacer(Modifier.height(10.dp))

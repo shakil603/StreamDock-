@@ -28,6 +28,7 @@ class StreamDockApp : Application() {
         CrashReporter.install(this)
         DownloadSettings.init(this)
         SearchSettings.init(this)
+        BrowserSettings.init(this)
         try {
             NewPipeYouTubeEngine.init(this)
         } catch (t: Throwable) {

@@ -258,6 +258,7 @@ fun MeScreen(
     onReportProblem: () -> Unit,
     onOpenSearchSettings: () -> Unit,
     onOpenSupportedSites: () -> Unit,
+    onOpenBrowser: () -> Unit,
     onClearLibrary: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
@@ -383,10 +384,13 @@ fun MeScreen(
         MeCard("Search & all platforms") {
             AboutRow("Search engines") { onOpenSearchSettings() }
             DividerLine()
+            AboutRow("In-app browser") { onOpenBrowser() }
+            DividerLine()
             AboutRow("All download sites (yt-dlp list)") { onOpenSupportedSites() }
             Spacer(Modifier.height(10.dp))
             Text(
                 "Search with NewPipeExtractor, yt-dlp, Invidious, Piped or SearXNG. " +
+                    "Browse the web in-app with Google, Bing, SearXNG, 4get, Marginalia and more. " +
                     "The All sites list contains every extractor bundled in this app; " +
                     "paste any supported post link to download it.",
                 color = SDColors.GrayText,
