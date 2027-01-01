@@ -487,7 +487,7 @@ fun VideoPlayerDialog(
                     title = title,
                     artistName = artistName?.takeIf { it.isNotBlank() }
                         ?: UrlUtils.platformLabelFor(sourceUrl ?: url),
-                    audioOnly = audioOnly || (activeOption?.kind == OptionKind.LIVE && activeOption.audioOnly),
+                    audioOnly = audioOnly || (activeOption?.kind == OptionKind.LIVE && activeOption?.audioOnly == true),
                     artworkUrl = artworkUrl,
                     qualityOptions = availableOptions,
                     selectedQualityId = activeOption?.id,

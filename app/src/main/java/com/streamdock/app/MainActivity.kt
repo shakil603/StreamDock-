@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.io.File
@@ -356,22 +357,27 @@ fun StreamDockRoot(sharedLink: SharedLink?, onSharedConsumed: () -> Unit) {
             try {
                 // Multi-platform search: YouTube via NewPipeExtractor plus
                 // yt-dlp search for other platforms when supported (Bilibili).
-                val ytJob = if (platform == Platform.ALL || platform == Platform.YOUTUBE) {
-                    async { NewPipeYouTubeEngine.searchPager(context, query).let { it to it.loadNext() } }
-                } else null
-                val otherJob = if (platform == Platform.ALL || platform == Platform.BILIBILI) {
-                    val source = PlatformFeeds.searchSourceFor(Platform.BILIBILI, query)
-                    if (source != null) async {
-                        runCatching { YtDlpEngine.platformFeed(context, source, 10, "Bilibili") }
-                            .getOrDefault(emptyList())
+                val ytJob: Deferred<Pair<NewPipeYouTubeEngine.Pager, List<VideoCard>>>? =
+                    if (platform == Platform.ALL || platform == Platform.YOUTUBE) {
+                        async {
+                            val p = NewPipeYouTubeEngine.searchPager(context, query)
+                            p to p.loadNext()
+                        }
                     } else null
-                } else null
+                val otherJob: Deferred<List<VideoCard>>? =
+                    if (platform == Platform.ALL || platform == Platform.BILIBILI) {
+                        val source = PlatformFeeds.searchSourceFor(Platform.BILIBILI, query)
+                        if (source != null) async {
+                            runCatching { YtDlpEngine.platformFeed(context, source, 10, "Bilibili") }
+                                .getOrDefault(emptyList())
+                        } else null
+                    } else null
 
                 val ytResult = ytJob?.await()
-                val otherCards = otherJob?.await().orEmpty()
+                val otherCards: List<VideoCard> = otherJob?.await().orEmpty()
                 if (seq != requestSeq) return@launch
                 val pager = ytResult?.first
-                val results = (ytResult?.second.orEmpty() + otherCards)
+                val results: List<VideoCard> = ytResult?.second.orEmpty() + otherCards
                 searchPager = pager
                 searchHasMore = pager?.hasMore == true
                 if (results.isEmpty()) {
