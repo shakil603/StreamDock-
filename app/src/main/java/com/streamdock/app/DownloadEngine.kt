@@ -461,6 +461,7 @@ class DownloadService : Service() {
         val displayName = Formatters.sanitizeFileName(request.title, request.ext)
         val saveDirLabel = "StreamDock"
         var createdUri: Uri? = null
+        val progressLock = Any()
         var highestProgress = 0f
 
         fun postProgress(
@@ -476,8 +477,10 @@ class DownloadService : Service() {
                 total > 0L -> (bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                 else -> -1f
             }
-            if (rawFraction >= 0f) highestProgress = maxOf(highestProgress, rawFraction)
-            val fraction = if (state == DlState.RUNNING && rawFraction >= 0f) highestProgress else rawFraction
+            val fraction = synchronized(progressLock) {
+                if (rawFraction >= 0f) highestProgress = maxOf(highestProgress, rawFraction)
+                if (state == DlState.RUNNING && rawFraction >= 0f) highestProgress else rawFraction
+            }
             DownloadRepository.upsert(
                 ActiveDownload(
                     id = request.id,

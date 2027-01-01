@@ -153,7 +153,8 @@ keyPassword=your-key-password
 
 ```text
 app/src/main/java/com/streamdock/app/
-├── MainActivity.kt      # Home / Trending / BottomBar + resolve/search flow
+├── MainActivity.kt      # Root / Trending / BottomBar + resolve/search flow
+├── HomeFeed.kt          # YouTube-style Home, categories, multi-platform shelves
 ├── PlayerScreen.kt      # Custom audio/video UI, queue, track controls, PiP
 ├── Sheets.kt            # Quality options, paste-link, errors & copyable reports
 ├── Thumbs.kt            # Lightweight thumbnail loader (downsample + LruCache)
